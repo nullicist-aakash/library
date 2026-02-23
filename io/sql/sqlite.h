@@ -1,0 +1,426 @@
+#pragma once
+#include "impl.h"
+#include "../../utils/floating.h"
+#include "../../utils/concepts.h"
+#include <sqlite3.h>
+#include <ranges>
+#include <filesystem>
+
+namespace io_utils::impl {
+    enum class query_statement_type {
+        SELECT,
+        DELETE
+    };
+
+    template <typename T>
+    constexpr T deserialize(sqlite3_stmt* stmt, int counter) {
+        static constexpr auto is_type_nullable = utils::is_nullable_v<T>;
+        using underlying_type = utils::underlying_type_t<T>;
+
+        if (sqlite3_column_type(stmt, counter) == SQLITE_NULL) {
+            if constexpr (!is_type_nullable)
+                throw std::runtime_error("Got the null value for a non nullable type");
+            else if constexpr (utils::is_optional_v<T>)
+                return std::nullopt;
+            else if constexpr (utils::is_unique_ptr_v<T>)
+                return nullptr;
+            else {
+                constexpr std::string_view error = std::define_static_string("Dev error: Got a nullable type that is not yet covered: " + std::string(std::meta::display_string_of(^^T)));
+                static_assert(false, error);
+                std::unreachable();
+            }
+        }
+
+        if constexpr (static constexpr auto data_type = get_db_data_type<T>(); data_type == db_data_type::INTEGER) {
+            // SQLITE ONLY SUPPORTS VALUES UPTO 64-bit signed integers.
+            if constexpr (std::same_as<std::uint64_t, underlying_type>)
+                static_assert(false, "uint64_t is not a supported column in sqlite. Consider using other types!");
+            const std::int64_t value = sqlite3_column_int64(stmt, counter);
+            if constexpr (std::same_as<std::int64_t, underlying_type>)
+                return value;
+            constexpr static std::int64_t type_min_value = std::numeric_limits<underlying_type>::min();
+            constexpr static std::int64_t type_max_value = std::numeric_limits<underlying_type>::max();
+            if (value < type_min_value || value > type_max_value)
+                throw std::runtime_error("The stored value is outside the bounds of queried integer type");
+            return static_cast<underlying_type>(value);
+        } else if constexpr (std::same_as<underlying_type, std::string>) {
+            if (const unsigned char* textPtr = sqlite3_column_text(stmt, counter); textPtr)
+                return std::string(reinterpret_cast<const char*>(textPtr));
+            return std::string("");
+        } else if constexpr (std::is_enum_v<underlying_type>) {
+            return utils::get_enum<underlying_type>(deserialize<std::string>(stmt, counter));
+        } else if constexpr (data_type == db_data_type::FLOAT) {
+            const double value = sqlite3_column_double(stmt, counter);
+            if constexpr (std::same_as<float, underlying_type>) {
+                if (!utils::lossless_double_to_float(value))
+                    throw std::runtime_error(std::string("Can't represent the value ") + std::to_string(value) + " to floating type!");
+                return static_cast<float>(value);
+            }
+            return value;
+        } else {
+            constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
+            static_assert(false, error);
+            std::unreachable();
+        }
+    }
+
+    template <typename T>
+    constexpr void serialize(sqlite3_stmt* stmt, const T& val, int counter) {
+        if constexpr (utils::is_nullable_v<T>) {
+            if constexpr (utils::is_optional_v<T>) {
+                if (val == std::nullopt)
+                    sqlite3_bind_null(stmt, counter);
+                else
+                    serialize(stmt, *val, counter);
+            }
+            else if constexpr (utils::is_unique_ptr_v<T>)
+                if (val == nullptr)
+                    sqlite3_bind_null(stmt, counter);
+                else
+                    serialize(stmt, *val, counter);
+            else {
+                constexpr std::string_view error = std::define_static_string("Dev error: Got a nullable type that is not yet covered: " + std::string(std::meta::display_string_of(^^T)));
+                static_assert(false, error);
+                std::unreachable();
+            }
+
+            return;
+        }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+        const auto& repr = serialize(val);
+#pragma GCC diagnostic pop
+
+        if constexpr (constexpr auto data_type = get_db_data_type<T>(); data_type == db_data_type::INTEGER) {
+            if constexpr (std::same_as<std::uint64_t, T>)
+                static_assert(false, "uint64_t is not a supported column in sqlite. Consider using other types!");
+            sqlite3_bind_int64(stmt, counter, repr);
+        }
+        else if constexpr (data_type == db_data_type::FLOAT)
+            sqlite3_bind_double(stmt, counter, repr);
+        else if constexpr (data_type == db_data_type::TEXT)
+            sqlite3_bind_text(stmt, counter, repr.data(), -1, SQLITE_TRANSIENT);
+        else {
+            constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
+            static_assert(false, error);
+        }
+    }
+
+    template <db_col_type col_type, is_db_table_node T>
+    constexpr auto get_sqlite_col_info() {
+        auto col_infos = get_col_info<col_type, T>();
+        const auto has_id = std::ranges::any_of(col_infos, [](const auto& x) {
+            return x.col_name == "id";
+        });
+        const auto has_index = std::ranges::any_of(col_infos, [](const auto& x) {
+            return x.col_name == "index";
+        });
+        constexpr static auto attrs = std::define_static_array(get_member_attributes(^^T));
+        constexpr static auto has_transform = std::ranges::any_of(attrs, [](const auto& x) {
+            return x == db_attr::INDEX_COLUMN_NAME_AS_ID;
+        });
+
+        if (has_index) {
+            if (!has_transform || has_id)
+                throw std::logic_error("The db_table has an index column, but INDEX_COLUMN_NAME_AS_ID is not specified as struct attribute, or another member named 'id' exists.");
+            for (auto& col_info: col_infos)
+                if (col_info.col_name == "index")
+                    col_info.col_name = "id";
+        }
+
+        return col_infos;
+    }
+
+    template <is_db_table_node T>
+    constexpr std::string get_create_table_if_exists_command(std::string_view table_name) {
+        using namespace std::string_literals;
+        static constexpr auto remaining = [] {
+            std::string result = " (\n";
+            const auto col_infos = get_sqlite_col_info<db_col_type::ALL, T>();
+            for (const auto& col_info: col_infos) {
+                result += std::string("\t") + std::string(col_info.col_name) + " " + utils::get_enum_name(col_info.data_type);
+                if (!col_info.is_null)
+                    result += " NOT NULL";
+                if (!col_info.valid_values.empty()) {
+                    result += " CHECK(" + std::string(col_info.col_name) + " IN (";
+                    for (auto e: col_info.valid_values)
+                        if (col_info.data_type == db_data_type::TEXT)
+                            result += std::string("'") + e + "', ";
+                        else
+                            result += e;
+                    result.pop_back();
+                    result.pop_back();
+                    result += "))";
+                }
+                result += ",\n";
+            }
+
+            result += "\tPRIMARY KEY (";
+            for (const auto& col_info: col_infos)
+                if (std::find(col_info.col_modifiers.begin(), col_info.col_modifiers.end(), db_attr::KEY) != col_info.col_modifiers.end())
+                    result += std::string(col_info.col_name) + ", ";
+            result.pop_back();
+            result.pop_back();
+            result += ")\n";
+            result += ");";
+            return std::define_static_string(result);
+        }();
+        const auto res = std::string("CREATE TABLE IF NOT EXISTS "s + table_name);
+        return res + remaining;
+    }
+
+    template <is_db_table_node T>
+    constexpr std::string get_insert_statement(std::string_view table_name) {
+        using namespace std::string_literals;
+        static constexpr auto remaining = [] {
+            std::string result = " (";
+            const auto col_infos = get_sqlite_col_info<db_col_type::ALL, T>();
+            int count = 0;
+            for (const auto& col_info: col_infos) {
+                result += (count == 0 ? ""s : ", "s) + std::string(col_info.col_name);
+                count++;
+            }
+            result += ") VALUES (";
+            for (int i = 0; i < count - 1; ++i)
+                result += "?, ";
+            result += "?);";
+            return std::define_static_string(result);
+        }();
+
+        const auto res = std::string("INSERT INTO "s + table_name);
+        return res + remaining;
+    }
+
+    template <is_db_table_node T, query_statement_type query_type, bool all=false>
+    constexpr std::string get_query_statement(std::string_view table_name) {
+        using namespace std::string_literals;
+        static constexpr auto remaining = [] {
+            std::string statement = "";
+            const auto key_cols_names = get_sqlite_col_info<db_col_type::KEY, T>()
+                                                    | std::views::transform(&db_col_info::col_name)
+                                                    | std::ranges::to<std::vector>();
+
+            if constexpr (!all) {
+                statement += " WHERE";
+                for (int count = 0; auto& name: key_cols_names)
+                    statement += (count++ == 0 ? " "s : " AND "s) + std::string(name) + " = ?";
+            }
+
+            if constexpr (query_type == query_statement_type::SELECT) {
+                statement += " ORDER BY ";
+                for (int count = 0; auto& name: key_cols_names)
+                    statement += (count++ == 0 ? ""s : ", "s) + std::string(name);
+            }
+
+            return std::define_static_string(statement + ";");
+        }();
+        const auto statement = (query_type == query_statement_type::SELECT ? "SELECT *"s : "DELETE") + " FROM "s + table_name;
+        return statement + remaining;
+    }
+}
+
+namespace io_utils {
+    template <impl::is_db_table_node T>
+    struct sqlite_store {
+    private:
+        std::string table_name;
+        sqlite3* db = nullptr;
+
+        class sqlite_iterator {
+            void move_and_read() {
+                if (stmt == nullptr)
+                    return;
+
+                if (auto result = sqlite3_step(stmt); result == SQLITE_ROW) {
+                    template for (int counter = 0; constexpr auto member: std::define_static_array(impl::get_cols<impl::db_col_type::ALL, T>())) {
+                        using mem_type = std::remove_cvref_t<decltype(std::declval<T>().[: member :])>;
+                        val.[: member :] = impl::deserialize<mem_type>(stmt, counter++);
+                    }
+                } else if (result == SQLITE_DONE) {
+                    sqlite3_finalize(stmt);
+                    stmt = nullptr;
+                    val = {};
+                } else {
+                    throw std::runtime_error(std::string("Execution failed: ") + sqlite3_errmsg(sqlite3_db_handle(stmt)));
+                }
+            }
+        public:
+            using iterator_category = std::forward_iterator_tag;
+            using value_type        = T;
+            using difference_type   = std::ptrdiff_t;
+            using pointer           = const T*;
+            using reference         = const T&;
+
+            explicit sqlite_iterator(sqlite3_stmt* _stmt) : stmt (_stmt) {
+                move_and_read();
+            }
+
+            reference operator*() const {
+                return val;
+            }
+
+            pointer operator->() const {
+                return &(**this);
+            }
+
+            sqlite_iterator& operator++() {
+                move_and_read();
+                return *this;
+            }
+
+            sqlite_iterator operator++(int) {
+                sqlite_iterator tmp = *this;
+                ++(*this);
+                tmp.stmt = nullptr; // Make sure it is not used again
+                return tmp;
+            }
+
+            bool operator==(const sqlite_iterator& other) const {
+                return stmt == other.stmt;
+            }
+
+            bool operator!=(const sqlite_iterator& other) const {
+                return !(*this == other);
+            }
+
+        private:
+            sqlite3_stmt* stmt;
+            T val{};
+        };
+
+    public:
+        using value_type = T;
+        using size_type = std::size_t;
+        using key_compare = impl::db_node_comparator<T>;
+        using iterator = sqlite_iterator;
+        using const_iterator = sqlite_iterator;
+
+        explicit sqlite_store(const std::filesystem::path& db_path, std::string _table_name) : table_name(std::move(_table_name)) {
+            using namespace std::string_literals;
+
+            if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK)
+                throw std::runtime_error("Cannot open database: "s + sqlite3_errmsg(db));
+
+            if (char* errMsg = nullptr; sqlite3_exec(db, impl::get_create_table_if_exists_command<T>(this->table_name).c_str(), nullptr, nullptr, &errMsg) != SQLITE_OK)
+                throw std::runtime_error(errMsg);
+        }
+
+        sqlite_store(sqlite_store&) = delete;
+        sqlite_store(sqlite_store&& other) noexcept : table_name(other.table_name) {
+            this->db = other.db;
+            other.db = nullptr;
+        }
+        sqlite_store& operator=(const sqlite_store& other) = delete;
+        sqlite_store& operator=(sqlite_store&& other) noexcept {
+            this->db = other.db;
+            this->table_name = other.table_name;
+            other.db = nullptr;
+            other.table_name = "";
+            return *this;
+        }
+
+        std::optional<T> at(const T& val) const {
+            using namespace std::string_literals;
+            sqlite3_stmt* stmt = nullptr;
+            std::string query = impl::get_query_statement<T, impl::query_statement_type::SELECT>(table_name);
+            if (auto rc = sqlite3_prepare_v2(db, query.c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+
+            template for (int counter = 1; constexpr auto& member: impl::get_cols<impl::db_col_type::KEY, T>(val)) {
+                serialize(stmt, member, counter++);
+            }
+            sqlite_iterator itr(stmt);
+
+            if (itr == end())
+                return std::nullopt;
+
+            return *itr++;
+        }
+
+        sqlite_iterator begin() const {
+            using namespace std::string_literals;
+            sqlite3_stmt* stmt;
+            if (auto rc = sqlite3_prepare_v2(db, impl::get_query_statement<T, impl::query_statement_type::SELECT, true>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+
+            return sqlite_iterator(stmt);
+        }
+
+        sqlite_iterator end() const {
+            return sqlite_iterator(nullptr);
+        }
+
+        size_type size() const {
+            using namespace std::string_literals;
+
+            sqlite3_stmt* stmt;
+            if (const auto rc = sqlite3_prepare_v2(db, ("SELECT COUNT(*) FROM "s + table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+
+            if (sqlite3_step(stmt) == SQLITE_ROW)
+                return impl::deserialize<std::size_t>(stmt, 0);
+
+            sqlite3_finalize(stmt);
+            return 0;
+        }
+
+        bool empty() const {
+            return size() > 0;
+        }
+
+        bool contains(const T& val) const {
+            return get(val).has_value();
+        }
+
+        void insert(const T& val) {
+            using namespace std::string_literals;
+            sqlite3_stmt* stmt;
+            if (auto rc = sqlite3_prepare_v2(db, impl::get_insert_statement<T>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+
+            constexpr auto ctx = std::meta::access_context::current();
+            template for (int counter = 1; constexpr auto member: std::define_static_array(std::meta::nonstatic_data_members_of(^^T, ctx))) {
+                impl::serialize(stmt, val.[: member :], counter++);
+            }
+
+            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
+                throw std::runtime_error("Execution failed: "s + sqlite3_errmsg(db));
+
+            sqlite3_finalize(stmt);
+        }
+
+        void erase(const T& val) {
+            using namespace std::string_literals;
+            sqlite3_stmt* stmt;
+            if (auto rc = sqlite3_prepare_v2(db, impl::get_query_statement<T, impl::query_statement_type::DELETE>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+
+            template for (int counter = 1; constexpr auto& member: impl::get_cols<impl::db_col_type::KEY, T>(val)) {
+                impl::serialize(stmt, member, counter++);
+            }
+
+            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
+                throw std::runtime_error("Execution failed: "s + sqlite3_errmsg(db));
+
+            sqlite3_finalize(stmt);
+        }
+
+        void clear() {
+            using namespace std::string_literals;
+            sqlite3_stmt* stmt;
+            if (auto rc = sqlite3_prepare_v2(db, impl::get_query_statement<T, impl::query_statement_type::DELETE, true>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+
+            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
+                throw std::runtime_error("Execution failed: "s + sqlite3_errmsg(db));
+
+            sqlite3_finalize(stmt);
+        }
+
+        ~sqlite_store() {
+            if (db) sqlite3_close(db);
+            db = nullptr;
+        }
+    };
+}
