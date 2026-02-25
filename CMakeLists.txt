@@ -27,7 +27,7 @@ add_executable(library main.cpp
     io/cache_node/disk_cache.h
     io/cache_node/sql_cache.h
     utils/strings.h
-    expression_tree/node.h
+    utils/expression_tree.h
 )
 
 target_compile_options(library PRIVATE

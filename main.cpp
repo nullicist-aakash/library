@@ -28,10 +28,7 @@ template <> struct std::formatter<Person> : utils::universal_formatter { };
 template <utils::fixed_string str>
 using Column = db_expr_node<Person, str>;
 
-#include "expression_tree/node.h"
-#include "io/sql/impl.h"
-
-using namespace expression_tree;
+using namespace utils;
 
 int main() {
     auto sqlite = io_utils::sqlite_store<Person>("/root/CLionProjects/library/storage/sola.sqlite", "person_table");

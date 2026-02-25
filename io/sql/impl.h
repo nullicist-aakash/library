@@ -10,7 +10,7 @@
 #include "../../utils/enums.h"
 #include "../../utils/reflection.h"
 #include "../../utils/strings.h"
-#include "../../expression_tree/node.h"
+#include "../../utils/expression_tree.h"
 #include "../../utils/parser.h"
 
 namespace io_utils {

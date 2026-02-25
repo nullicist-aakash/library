@@ -135,17 +135,17 @@ namespace io_utils::impl {
 
 namespace io_utils {
     template <impl::is_db_table_node T, utils::fixed_string str_name>
-    struct db_expr_node : expression_tree::expr<db_expr_node<T, str_name>> {
+    struct db_expr_node : utils::expr<db_expr_node<T, str_name>> {
         constexpr static auto node_data_type = [] {
             using namespace std::string_literals;
             for (auto& value: impl::get_col_info<impl::db_col_type::ALL, T>())
                 if (value.col_name == std::string_view(str_name)) {
                     if (value.data_type == impl::db_data_type::INTEGER)
-                        return expression_tree::data_type::INT;
+                        return utils::data_type::INT;
                     if (value.data_type == impl::db_data_type::FLOAT)
-                        return expression_tree::data_type::DOUBLE;
+                        return utils::data_type::DOUBLE;
                     if (value.data_type == impl::db_data_type::TEXT)
-                        return expression_tree::data_type::STRING;
+                        return utils::data_type::STRING;
                 }
 
             throw std::runtime_error("Could not find the column name!"s + std::string_view(str_name));
@@ -171,15 +171,15 @@ namespace io_utils::impl {
         }
 
         template <typename T>
-        constexpr static std::string operator()(const expression_tree::value<T>&) {
+        constexpr static std::string operator()(const utils::value<T>&) {
             return "?";
         }
 
-        template <typename T, expression_tree::unary_op operation>
-        constexpr static std::string operator()(const expression_tree::unary_operation<T, operation>& v) {
-            if constexpr (operation == expression_tree::unary_op::BOOL_NEGATE)
+        template <typename T, utils::unary_op operation>
+        constexpr static std::string operator()(const utils::unary_operation<T, operation>& v) {
+            if constexpr (operation == utils::unary_op::BOOL_NEGATE)
                 return std::string("(NOT ") + v.down_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::unary_op::MINUS)
+            else if constexpr (operation == utils::unary_op::MINUS)
                 return std::string("(- ") + v.down_.visit(sql_builder{}) + ")";
             else {
                 static_assert(false, std::string("Invalid operation passed: ") + utils::to_string(operation));
@@ -187,42 +187,42 @@ namespace io_utils::impl {
             }
         }
 
-        template <typename L, typename R, expression_tree::binary_op operation>
-        constexpr static std::string operator()(const expression_tree::binary_operation<L, R, operation>& v) {
-            if constexpr (operation == expression_tree::binary_op::PLUS)
+        template <typename L, typename R, utils::binary_op operation>
+        constexpr static std::string operator()(const utils::binary_operation<L, R, operation>& v) {
+            if constexpr (operation == utils::binary_op::PLUS)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " + " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::MINUS)
+            else if constexpr (operation == utils::binary_op::MINUS)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " - " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::MULTIPLY)
+            else if constexpr (operation == utils::binary_op::MULTIPLY)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " * " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::DIVIDE)
+            else if constexpr (operation == utils::binary_op::DIVIDE)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " / " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::LIKE)
+            else if constexpr (operation == utils::binary_op::LIKE)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " LIKE " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::EQUALS) {
-                if constexpr (v.right_.get_node_data_type() == expression_tree::data_type::NULL_VALUE)
+            else if constexpr (operation == utils::binary_op::EQUALS) {
+                if constexpr (v.right_.get_node_data_type() == utils::data_type::NULL_VALUE)
                     return std::string("(") + v.left_.visit(sql_builder{}) + " IS NULL)";
                 else
                     return std::string("(") + v.left_.visit(sql_builder{}) + " == " + v.right_.visit(sql_builder{}) + ")";
             }
-            else if constexpr (operation == expression_tree::binary_op::NOT_EQUALS)
-                if constexpr (v.right_.get_node_data_type() == expression_tree::data_type::NULL_VALUE)
+            else if constexpr (operation == utils::binary_op::NOT_EQUALS)
+                if constexpr (v.right_.get_node_data_type() == utils::data_type::NULL_VALUE)
                     return std::string("(") + v.left_.visit(sql_builder{}) + " IS NOT NULL)";
                 else
                     return std::string("(") + v.left_.visit(sql_builder{}) + " <> " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::GREATER_THAN)
+            else if constexpr (operation == utils::binary_op::GREATER_THAN)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " > " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::LESS_THAN)
+            else if constexpr (operation == utils::binary_op::LESS_THAN)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " < " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::GREATER_THAN_OR_EQUALS)
+            else if constexpr (operation == utils::binary_op::GREATER_THAN_OR_EQUALS)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " >= " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::LESS_THAN_OR_EQUALS)
+            else if constexpr (operation == utils::binary_op::LESS_THAN_OR_EQUALS)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " <= " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::AND)
+            else if constexpr (operation == utils::binary_op::AND)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " AND " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::OR)
+            else if constexpr (operation == utils::binary_op::OR)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " OR " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == expression_tree::binary_op::MOD)
+            else if constexpr (operation == utils::binary_op::MOD)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " % " + v.right_.visit(sql_builder{}) + ")";
             else {
                 static_assert(false, std::string("Invalid operation passed: ") + utils::to_string(operation));
@@ -238,19 +238,19 @@ namespace io_utils::impl {
         }
 
         template <typename T>
-        constexpr static auto operator()(const expression_tree::value<T>& v) {
-            constexpr static auto type = expression_tree::value<T>::get_node_data_type();
-            if constexpr (type == expression_tree::data_type::NULL_VALUE)
+        constexpr static auto operator()(const utils::value<T>& v) {
+            constexpr static auto type = utils::value<T>::get_node_data_type();
+            if constexpr (type == utils::data_type::NULL_VALUE)
                 return std::make_tuple();
-            else if constexpr (type == expression_tree::data_type::BOOL)
+            else if constexpr (type == utils::data_type::BOOL)
                 return std::make_tuple(v.value_ ? 1 : 0);
-            else if constexpr (type == expression_tree::data_type::CHAR)
+            else if constexpr (type == utils::data_type::CHAR)
                 return std::make_tuple(std::string(1, v.value_));
-            else if constexpr (type == expression_tree::data_type::INT)
+            else if constexpr (type == utils::data_type::INT)
                 return std::make_tuple(v.value_);
-            else if constexpr (type == expression_tree::data_type::DOUBLE)
+            else if constexpr (type == utils::data_type::DOUBLE)
                 return std::make_tuple(v.value_);
-            else if constexpr (type == expression_tree::data_type::STRING)
+            else if constexpr (type == utils::data_type::STRING)
                 return std::make_tuple(v.value_);
             else {
                 static_assert(false, std::string("Invalid type passed: ") + utils::to_string(type));
@@ -258,13 +258,13 @@ namespace io_utils::impl {
             }
         }
 
-        template <typename T, expression_tree::unary_op op>
-        constexpr static auto operator()(const expression_tree::unary_operation<T, op>& v) {
+        template <typename T, utils::unary_op op>
+        constexpr static auto operator()(const utils::unary_operation<T, op>& v) {
             return v.down_.visit(value_extractor{});
         }
 
-        template <typename L, typename R, expression_tree::binary_op op>
-        constexpr static auto operator()(const expression_tree::binary_operation<L, R, op>& v) {
+        template <typename L, typename R, utils::binary_op op>
+        constexpr static auto operator()(const utils::binary_operation<L, R, op>& v) {
             return std::tuple_cat(v.left_.visit(value_extractor{}), v.right_.visit(value_extractor{}));
         }
     };
@@ -490,7 +490,7 @@ namespace io_utils {
         }
 
         template <typename U>
-        sqlite_iterator query(const expression_tree::expr<U>& expression) const requires (expression.get_node_data_type() == expression_tree::data_type::BOOL) {
+        sqlite_iterator query(const utils::expr<U>& expression) const requires (expression.get_node_data_type() == utils::data_type::BOOL) {
             using namespace std::string_literals;
             std::string statement = "SELECT * FROM "s + table_name + " WHERE "s + expression.visit(impl::sql_builder{}) + " ORDER BY ";
 
