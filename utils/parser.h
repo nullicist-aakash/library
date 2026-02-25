@@ -9,6 +9,7 @@
 #include <format>
 
 #include "concepts.h"
+#include "enums.h"
 
 namespace utils::impl {
     template <typename T>
@@ -197,4 +198,56 @@ namespace utils {
 
     template <typename T>
     concept string_parsable = std::integral<T> || std::floating_point<T> || std::same_as<T, bool> || std::same_as<std::string, T> || std::is_enum_v<T> || is_optional_v<T> || is_unique_ptr_v<T>;
+
+    template <typename T, bool upper_case=false> requires (std::same_as<T, bool>)
+    constexpr std::string to_string(T value) {
+        if constexpr (upper_case) {
+            if (value)
+                return "TRUE";
+            return "FALSE";
+        }
+        if (value)
+            return "true";
+        return "false";
+    }
+
+    template <std::integral T> requires (!std::same_as<T, bool>)
+    constexpr std::string to_string(T value) {
+        auto count_digits = [](T n) {
+            std::size_t count = 0;
+            do {
+                ++count;
+                n /= 10;
+            } while (n != 0);
+            return count;
+        };
+
+        const auto digits = count_digits(value) + (value < 0);
+        std::array<char, 32> buffer{}; // max enough
+        auto index = digits - 1;
+
+        T temp = value < 0 ? -value : value;
+        do {
+            buffer[index--] = static_cast<char>('0' + (temp % 10));
+            temp /= 10;
+        } while (temp != 0);
+
+        if (value < 0)
+            buffer[0] = '-';
+
+        return std::string(buffer.begin(), buffer.begin() + digits);
+    }
+
+    template <std::floating_point T>
+    constexpr std::string to_string(T value) {
+        if consteval {
+            static_assert(false, "Compile time floating conversion is not supported");
+        }
+        return std::to_string(value);
+    }
+
+    template <typename T> requires (std::is_enum_v<T>)
+    constexpr std::string to_string(T value) {
+        return std::string(utils::get_enum_name(value));
+    }
 }

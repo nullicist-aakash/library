@@ -9,6 +9,9 @@
 #include "../../utils/concepts.h"
 #include "../../utils/enums.h"
 #include "../../utils/reflection.h"
+#include "../../utils/strings.h"
+#include "../../expression_tree/node.h"
+#include "../../utils/parser.h"
 
 namespace io_utils {
     enum class db_attr {

@@ -2,8 +2,28 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <type_traits>
+#include <cstddef>
+#include <meta>
 
-namespace event_processor::base {
+namespace utils {
+    template <std::size_t N>
+    struct fixed_string {
+        char data[N];
+
+        constexpr fixed_string(const char (&str)[N]) : data{} {
+            for (std::size_t i = 0; i < N; ++i)
+                data[i] = str[i];
+        }
+
+        constexpr operator std::string_view() const {
+            return {data, N - 1};
+        }
+    };
+
+    template <typename T>
+    concept is_fixed_string = std::meta::template_of(^^T) == ^^fixed_string;
+
     inline void replace_all(std::string& str, const std::string& from, const std::string& to) {
         if (from.empty()) return;
 
