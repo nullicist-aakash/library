@@ -52,7 +52,7 @@ namespace utils {
     concept is_unique_ptr_v = impl::unwrap_unique_ptr<T>::is_unique_ptr;
 
     template <typename T>
-    concept is_nullable_v = is_optional_v<T> || is_unique_ptr_v<T>;
+    concept is_nullable_v = is_optional_v<T> || is_unique_ptr_v<T> || std::same_as<T, std::nullopt_t> || std::same_as<T, std::nullptr_t>;
 
     template <typename T>
     using underlying_type_t = typename impl::underlying_type<T>::type;

@@ -193,3 +193,16 @@ static_assert([] {
     auto r = parse<std::optional<X>>("ABC");
     return *r.value == X::ABC && r.remaining.empty();
 }());
+
+static_assert([] {
+    return "true" == to_string(true) && "false" == to_string(false) && "TRUE" == to_string<bool, true>(true) && "FALSE" == to_string<bool, true>(false);
+}());
+
+static_assert([] {
+    const auto res1 = to_string(123) == "123";
+    const auto res2 = to_string(-123) == "-123";
+    const auto res3 = to_string(0) == "0";
+    const auto res4 = to_string(-0) == "0";
+    const auto res5 = to_string(1844674407370955161ULL) == "1844674407370955161";
+    return res1 && res2 && res3 && res4 && res5;
+}());

@@ -83,10 +83,10 @@ namespace {
      }());
 
     static_assert([] {
-        constexpr std::string_view query_specific = std::define_static_string(get_query_statement<valid_db_table, query_statement_type::SELECT>("table_name_here"));
-        constexpr std::string_view query_all = std::define_static_string(get_query_statement<valid_db_table, query_statement_type::SELECT, true>("table_name_here"));
-        constexpr std::string_view delete_specific = std::define_static_string(get_query_statement<valid_db_table, query_statement_type::DELETE>("table_name_here"));
-        constexpr std::string_view delete_all = std::define_static_string(get_query_statement<valid_db_table, query_statement_type::DELETE, true>("table_name_here"));
+        constexpr std::string_view query_specific = std::define_static_string(get_broad_query_statement<valid_db_table, query_statement_type::SELECT>("table_name_here"));
+        constexpr std::string_view query_all = std::define_static_string(get_broad_query_statement<valid_db_table, query_statement_type::SELECT, true>("table_name_here"));
+        constexpr std::string_view delete_specific = std::define_static_string(get_broad_query_statement<valid_db_table, query_statement_type::DELETE>("table_name_here"));
+        constexpr std::string_view delete_all = std::define_static_string(get_broad_query_statement<valid_db_table, query_statement_type::DELETE, true>("table_name_here"));
 
         static_assert(query_specific == "SELECT * FROM table_name_here WHERE x = ? ORDER BY x;"sv, query_specific);
         static_assert(query_all == "SELECT * FROM table_name_here ORDER BY x;"sv, query_all);

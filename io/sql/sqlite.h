@@ -78,32 +78,32 @@ namespace io_utils::impl {
                     sqlite3_bind_null(stmt, counter);
                 else
                     serialize(stmt, *val, counter);
-            else {
+            else if constexpr (std::same_as<T, std::nullopt_t> || std::same_as<T, std::nullptr_t>) {
+                sqlite3_bind_null(stmt, counter);
+            } else {
                 constexpr std::string_view error = std::define_static_string("Dev error: Got a nullable type that is not yet covered: " + std::string(std::meta::display_string_of(^^T)));
                 static_assert(false, error);
                 std::unreachable();
             }
-
-            return;
-        }
-
+        } else {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-        const auto& repr = serialize(val);
+            const auto& repr = serialize(val);
 #pragma GCC diagnostic pop
 
-        if constexpr (constexpr auto data_type = get_db_data_type<T>(); data_type == db_data_type::INTEGER) {
-            if constexpr (std::same_as<std::uint64_t, T>)
-                static_assert(false, "uint64_t is not a supported column in sqlite. Consider using other types!");
-            sqlite3_bind_int64(stmt, counter, repr);
-        }
-        else if constexpr (data_type == db_data_type::FLOAT)
-            sqlite3_bind_double(stmt, counter, repr);
-        else if constexpr (data_type == db_data_type::TEXT)
-            sqlite3_bind_text(stmt, counter, repr.data(), -1, SQLITE_TRANSIENT);
-        else {
-            constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
-            static_assert(false, error);
+            if constexpr (constexpr auto data_type = get_db_data_type<T>(); data_type == db_data_type::INTEGER) {
+                if constexpr (std::same_as<std::uint64_t, T>)
+                    static_assert(false, "uint64_t is not a supported column in sqlite. Consider using other types!");
+                sqlite3_bind_int64(stmt, counter, repr);
+            }
+            else if constexpr (data_type == db_data_type::FLOAT)
+                sqlite3_bind_double(stmt, counter, repr);
+            else if constexpr (data_type == db_data_type::TEXT)
+                sqlite3_bind_text(stmt, counter, repr.data(), -1, SQLITE_TRANSIENT);
+            else {
+                constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
+                static_assert(false, error);
+            }
         }
     }
 
@@ -131,6 +131,143 @@ namespace io_utils::impl {
 
         return col_infos;
     }
+}
+
+namespace io_utils {
+    template <impl::is_db_table_node T, utils::fixed_string str_name>
+    struct db_expr_node : expression_tree::expr<db_expr_node<T, str_name>> {
+        constexpr static auto node_data_type = [] {
+            using namespace std::string_literals;
+            for (auto& value: impl::get_col_info<impl::db_col_type::ALL, T>())
+                if (value.col_name == std::string_view(str_name)) {
+                    if (value.data_type == impl::db_data_type::INTEGER)
+                        return expression_tree::data_type::INT;
+                    if (value.data_type == impl::db_data_type::FLOAT)
+                        return expression_tree::data_type::DOUBLE;
+                    if (value.data_type == impl::db_data_type::TEXT)
+                        return expression_tree::data_type::STRING;
+                }
+
+            throw std::runtime_error("Could not find the column name!"s + std::string_view(str_name));
+        }();
+        constexpr static auto str_name_ = [] {
+            using namespace std::string_literals;
+            auto targets = impl::get_sqlite_col_info<impl::db_col_type::ALL, T>();
+            auto source = impl::get_col_info<impl::db_col_type::ALL, T>();
+            for (std::size_t i = 0; i < source.size(); ++i)
+                if (source[i].col_name == std::string_view(str_name))
+                    return targets[i].col_name;
+
+            throw std::runtime_error("Could not find the column name!"s + std::string_view(str_name));
+        }();
+    };
+}
+
+namespace io_utils::impl {
+    struct sql_builder {
+        template <is_db_table_node T, utils::fixed_string str_name>
+        constexpr static std::string operator()(const db_expr_node<T, str_name>& v) {
+            return std::string(v.str_name_);
+        }
+
+        template <typename T>
+        constexpr static std::string operator()(const expression_tree::value<T>&) {
+            return "?";
+        }
+
+        template <typename T, expression_tree::unary_op operation>
+        constexpr static std::string operator()(const expression_tree::unary_operation<T, operation>& v) {
+            if constexpr (operation == expression_tree::unary_op::BOOL_NEGATE)
+                return std::string("(NOT ") + v.down_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::unary_op::MINUS)
+                return std::string("(- ") + v.down_.visit(sql_builder{}) + ")";
+            else {
+                static_assert(false, std::string("Invalid operation passed: ") + utils::to_string(operation));
+                std::unreachable();
+            }
+        }
+
+        template <typename L, typename R, expression_tree::binary_op operation>
+        constexpr static std::string operator()(const expression_tree::binary_operation<L, R, operation>& v) {
+            if constexpr (operation == expression_tree::binary_op::PLUS)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " + " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::MINUS)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " - " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::MULTIPLY)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " * " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::DIVIDE)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " / " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::LIKE)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " LIKE " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::EQUALS) {
+                if constexpr (v.right_.get_node_data_type() == expression_tree::data_type::NULL_VALUE)
+                    return std::string("(") + v.left_.visit(sql_builder{}) + " IS NULL)";
+                else
+                    return std::string("(") + v.left_.visit(sql_builder{}) + " == " + v.right_.visit(sql_builder{}) + ")";
+            }
+            else if constexpr (operation == expression_tree::binary_op::NOT_EQUALS)
+                if constexpr (v.right_.get_node_data_type() == expression_tree::data_type::NULL_VALUE)
+                    return std::string("(") + v.left_.visit(sql_builder{}) + " IS NOT NULL)";
+                else
+                    return std::string("(") + v.left_.visit(sql_builder{}) + " <> " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::GREATER_THAN)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " > " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::LESS_THAN)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " < " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::GREATER_THAN_OR_EQUALS)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " >= " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::LESS_THAN_OR_EQUALS)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " <= " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::AND)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " AND " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::OR)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " OR " + v.right_.visit(sql_builder{}) + ")";
+            else if constexpr (operation == expression_tree::binary_op::MOD)
+                return std::string("(") + v.left_.visit(sql_builder{}) + " % " + v.right_.visit(sql_builder{}) + ")";
+            else {
+                static_assert(false, std::string("Invalid operation passed: ") + utils::to_string(operation));
+                std::unreachable();
+            }
+        }
+    };
+
+    struct value_extractor {
+        template <is_db_table_node T, utils::fixed_string str_name>
+        constexpr static auto operator()(const db_expr_node<T, str_name>&) {
+            return std::make_tuple();
+        }
+
+        template <typename T>
+        constexpr static auto operator()(const expression_tree::value<T>& v) {
+            constexpr static auto type = expression_tree::value<T>::get_node_data_type();
+            if constexpr (type == expression_tree::data_type::NULL_VALUE)
+                return std::make_tuple();
+            else if constexpr (type == expression_tree::data_type::BOOL)
+                return std::make_tuple(v.value_ ? 1 : 0);
+            else if constexpr (type == expression_tree::data_type::CHAR)
+                return std::make_tuple(std::string(1, v.value_));
+            else if constexpr (type == expression_tree::data_type::INT)
+                return std::make_tuple(v.value_);
+            else if constexpr (type == expression_tree::data_type::DOUBLE)
+                return std::make_tuple(v.value_);
+            else if constexpr (type == expression_tree::data_type::STRING)
+                return std::make_tuple(v.value_);
+            else {
+                static_assert(false, std::string("Invalid type passed: ") + utils::to_string(type));
+                std::unreachable();
+            }
+        }
+
+        template <typename T, expression_tree::unary_op op>
+        constexpr static auto operator()(const expression_tree::unary_operation<T, op>& v) {
+            return v.down_.visit(value_extractor{});
+        }
+
+        template <typename L, typename R, expression_tree::binary_op op>
+        constexpr static auto operator()(const expression_tree::binary_operation<L, R, op>& v) {
+            return std::tuple_cat(v.left_.visit(value_extractor{}), v.right_.visit(value_extractor{}));
+        }
+    };
 
     template <is_db_table_node T>
     constexpr std::string get_create_table_if_exists_command(std::string_view table_name) {
@@ -193,7 +330,7 @@ namespace io_utils::impl {
     }
 
     template <is_db_table_node T, query_statement_type query_type, bool all=false>
-    constexpr std::string get_query_statement(std::string_view table_name) {
+    constexpr std::string get_broad_query_statement(std::string_view table_name) {
         using namespace std::string_literals;
         static constexpr auto remaining = [] {
             std::string statement = "";
@@ -289,6 +426,20 @@ namespace io_utils {
             T val{};
         };
 
+        static consteval auto get_key_col_names() {
+            constexpr auto size = (impl::get_sqlite_col_info<impl::db_col_type::KEY, T>()
+                                                    | std::views::transform(&impl::db_col_info::col_name)
+                                                    | std::ranges::to<std::vector>()).size();
+            const auto arr = impl::get_sqlite_col_info<impl::db_col_type::KEY, T>()
+                                                    | std::views::transform(&impl::db_col_info::col_name)
+                                                    | std::ranges::to<std::vector>();
+
+            std::array<std::string_view, size> res;
+            template for (constexpr auto I: utils::get_range_array<size>())
+                res[I] = arr[I];
+            return res;
+        }
+
     public:
         using value_type = T;
         using size_type = std::size_t;
@@ -323,7 +474,7 @@ namespace io_utils {
         std::optional<T> at(const T& val) const {
             using namespace std::string_literals;
             sqlite3_stmt* stmt = nullptr;
-            std::string query = impl::get_query_statement<T, impl::query_statement_type::SELECT>(table_name);
+            std::string query = impl::get_broad_query_statement<T, impl::query_statement_type::SELECT>(table_name);
             if (auto rc = sqlite3_prepare_v2(db, query.c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
                 throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
 
@@ -338,10 +489,30 @@ namespace io_utils {
             return *itr++;
         }
 
+        template <typename U>
+        sqlite_iterator query(const expression_tree::expr<U>& expression) const requires (expression.get_node_data_type() == expression_tree::data_type::BOOL) {
+            using namespace std::string_literals;
+            std::string statement = "SELECT * FROM "s + table_name + " WHERE "s + expression.visit(impl::sql_builder{}) + " ORDER BY ";
+
+            for (int count = 0; auto& name: get_key_col_names())
+                statement += (count++ == 0 ? ""s : ", "s) + std::string(name);
+
+            sqlite3_stmt* stmt = nullptr;
+
+            if (const auto rc = sqlite3_prepare_v2(db, statement.c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+
+            // bind arguments
+            template for (int counter = 1; auto entry: expression.visit(impl::value_extractor{}))
+                impl::serialize(stmt, entry, counter++);
+
+            return sqlite_iterator(stmt);
+        }
+
         sqlite_iterator begin() const {
             using namespace std::string_literals;
             sqlite3_stmt* stmt;
-            if (auto rc = sqlite3_prepare_v2(db, impl::get_query_statement<T, impl::query_statement_type::SELECT, true>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+            if (auto rc = sqlite3_prepare_v2(db, impl::get_broad_query_statement<T, impl::query_statement_type::SELECT, true>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
                 throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
 
             return sqlite_iterator(stmt);
@@ -393,7 +564,7 @@ namespace io_utils {
         void erase(const T& val) {
             using namespace std::string_literals;
             sqlite3_stmt* stmt;
-            if (auto rc = sqlite3_prepare_v2(db, impl::get_query_statement<T, impl::query_statement_type::DELETE>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+            if (auto rc = sqlite3_prepare_v2(db, impl::get_broad_query_statement<T, impl::query_statement_type::DELETE>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
                 throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
 
             template for (int counter = 1; constexpr auto& member: impl::get_cols<impl::db_col_type::KEY, T>(val)) {
@@ -409,7 +580,7 @@ namespace io_utils {
         void clear() {
             using namespace std::string_literals;
             sqlite3_stmt* stmt;
-            if (auto rc = sqlite3_prepare_v2(db, impl::get_query_statement<T, impl::query_statement_type::DELETE, true>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
+            if (auto rc = sqlite3_prepare_v2(db, impl::get_broad_query_statement<T, impl::query_statement_type::DELETE, true>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
                 throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
 
             if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
