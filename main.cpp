@@ -26,18 +26,16 @@ struct [[=db_attrs<db_attr::TABLE, db_attr::INDEX_COLUMN_NAME_AS_ID>{}]] Person 
 template <> struct std::formatter<Sex> : utils::universal_formatter { };
 template <> struct std::formatter<Person> : utils::universal_formatter { };
 template <utils::fixed_string str>
-using Column = db_expr_node<Person, str>;
+using Column = utils::property<Person, str>;
 
 using namespace utils;
 
 int main() {
     auto sqlite = io_utils::sqlite_store<Person>("/root/CLionProjects/library/storage/sola.sqlite", "person_table");
-    for (auto& entry: sqlite) {
-        std::println("{}", entry);
-    }
-
-    auto _ = (Column<"index">() % value(3) != value(nullptr)) && Column<"sex">() == value("Male");
-    for (auto it = sqlite.query(_); it != sqlite.end(); ++it)
-        std::println("{}", *it);
+    auto expr = Column<"sex">() == value("Male");
+    auto predicate = expr_predicate{expr};
+    for (auto &x: sqlite)
+        if (predicate(x))
+            std::println("{}", x);
     return 0;
 }
