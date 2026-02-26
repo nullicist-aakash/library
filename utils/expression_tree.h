@@ -5,6 +5,7 @@
 #include <meta>
 #include <utility>
 
+#include "strings.h"
 #include "parser.h"
 
 namespace utils {
@@ -68,7 +69,7 @@ namespace utils {
                 if constexpr (result)
                     return *result;
                 else
-                    static_assert(false, std::string("Unable to get unary op type for " ) + utils::to_string(op));
+                    static_assert(false, std::string("Unable to get unary op type for " ) + to_string(op));
                 std::unreachable();
             }
 
@@ -89,7 +90,7 @@ namespace utils {
                 if constexpr (result)
                     return *result;
                 else
-                    static_assert(false, std::string_view(std::define_static_string(std::string("Unable to get unary op type for ") + utils::to_string(ltype) + " " + utils::to_string(op) + " " + utils::to_string(rtype))));
+                    static_assert(false, std::string_view(std::define_static_string(std::string("Unable to get unary op type for ") + to_string(ltype) + " " + to_string(op) + " " + to_string(rtype))));
                 std::unreachable();
                 return *result;
             }
@@ -142,9 +143,9 @@ namespace utils {
             return derived::operation;
         }
 
-        template <typename Visitor>
-        constexpr auto visit(const Visitor& v) const {
-            return v(self());
+        template <typename Visitor, typename... Context>
+        constexpr auto visit(const Visitor& v, Context&&... ref) const {
+            return v(self(), std::forward<Context>(ref)...);
         }
     };
 
@@ -155,11 +156,34 @@ namespace utils {
         std::conditional_t<std::is_enum_v<T>, std::string, T> value_;
 
         constexpr explicit value(T v) : value_(std::move(v)) {}
-        constexpr explicit value(T v) requires std::is_enum_v<T> : value_(utils::to_string(v)) {}
+        constexpr explicit value(T v) requires std::is_enum_v<T> : value_(to_string(v)) {}
     };
 
     template <std::size_t N>
     value(const char (&)[N]) -> value<std::string>;
+
+    template <typename T, fixed_string str_name>
+    struct property : expr<property<T, str_name>> {
+        constexpr static auto node_data_type = [] {
+            using namespace std::string_literals;
+            constexpr auto ctx = std::meta::access_context::current();
+            template for (constexpr auto member: std::define_static_array(std::meta::nonstatic_data_members_of(^^T, ctx))) {
+                using mem_type = std::remove_cvref_t<decltype(std::declval<T>().[: member :])>;
+                if constexpr (std::string_view(std::meta::identifier_of(member)) == std::string_view(str_name)) {
+                    constexpr static auto data_type = impl::get_data_type<mem_type, false>();
+                    if constexpr (data_type == std::nullopt) {
+                        std::string error = "The data type for the following type is not supported: "s + std::meta::identifier_of(member);
+                        static_assert(false, error);
+                    } else {
+                        return *data_type;
+                    }
+                }
+            }
+
+            throw std::runtime_error("Could not find the column name!"s + std::string_view(str_name));
+        }();
+        constexpr static auto str_name_ = std::string_view(str_name);
+    };
 
     template <typename T, unary_op op>
     struct unary_operation : expr<unary_operation<T, op>> {
@@ -261,4 +285,85 @@ namespace utils {
     constexpr auto operator||(const expr<L>& lhs, const expr<R>& rhs) {
         return binary_operation<L, R, binary_op::OR>(lhs.self(), rhs.self());
     }
+
+    template <typename T> requires (expr<T>::get_node_data_type() == data_type::BOOL)
+    struct expr_predicate {
+    private:
+        template <typename derived>
+        friend struct expr;
+
+        template <typename U, utils::fixed_string str_name, typename ValType>
+        constexpr auto operator()(const property<U, str_name>&, const ValType& val) const {
+            using namespace std::string_literals;
+            constexpr auto ctx = std::meta::access_context::current();
+            template for (constexpr auto member: std::define_static_array(std::meta::nonstatic_data_members_of(^^U, ctx))) {
+                if constexpr (std::string_view(std::meta::identifier_of(member)) == std::string_view(str_name)) {
+                    const auto& mem = val.[:member:];
+                    return value(mem).value_;
+                }
+            }
+            throw std::runtime_error("Some bug occurred, member should have been found by now!"s + std::string_view(str_name));
+        }
+
+        template <typename U, typename ValType>
+        constexpr auto operator()(const value<U>& v, const ValType&) const  {
+            return v.value_;
+        }
+
+        template <typename U, unary_op operation, typename ValType>
+        constexpr auto operator()(const unary_operation<U, operation>& v, const ValType& val) const  {
+            if constexpr (operation == unary_op::BOOL_NEGATE)
+                return !v.down_.visit(*this, val);
+            else if constexpr (operation == unary_op::MINUS)
+                return -v.down_.visit(*this, val);
+            else {
+                static_assert(false, std::string("Invalid operation passed: ") + to_string(operation));
+                std::unreachable();
+            }
+        }
+
+        template <typename L, typename R, binary_op operation, typename ValType>
+        constexpr auto operator()(const binary_operation<L, R, operation>& v, const ValType& val) const {
+            if constexpr (operation == binary_op::PLUS)
+                return v.left_.visit(*this, val) + v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::MINUS)
+                return v.left_.visit(*this, val) - v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::MULTIPLY)
+                return v.left_.visit(*this, val) * v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::DIVIDE)
+                return v.left_.visit(*this, val) / v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::EQUALS)
+                return v.left_.visit(*this, val) == v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::NOT_EQUALS)
+                return v.left_.visit(*this, val) != v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::GREATER_THAN)
+                return v.left_.visit(*this, val) > v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::LESS_THAN)
+                return v.left_.visit(*this, val) < v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::GREATER_THAN_OR_EQUALS)
+                return v.left_.visit(*this, val) >= + v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::LESS_THAN_OR_EQUALS)
+                return v.left_.visit(*this, val) <= v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::AND)
+                return v.left_.visit(*this, val) && v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::OR)
+                return v.left_.visit(*this, val) || v.right_.visit(*this, val);
+            else if constexpr (operation == binary_op::MOD)
+                return v.left_.visit(*this, val) % v.right_.visit(*this, val);
+            else {
+                static_assert(false, std::string("Invalid operation passed: ") + to_string(operation));
+                std::unreachable();
+            }
+        }
+
+    public:
+        const expr<T>& expression;
+        // For memory safety reasons, it is intentional that expression_ is non-const
+        constexpr explicit expr_predicate(expr<T>& expression_) : expression(expression_) {}
+
+        template <typename ValType>
+        constexpr bool operator()(const ValType& val) const {
+            return expression.visit(*this, val);
+        }
+    };
 }

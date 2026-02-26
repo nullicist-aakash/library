@@ -165,6 +165,11 @@ namespace io_utils {
 
 namespace io_utils::impl {
     struct sql_builder {
+        template <typename T, utils::fixed_string str_name>
+        constexpr static std::string operator()(const utils::property<T, str_name>&) {
+            return sql_builder{}(io_utils::db_expr_node<T, str_name>{});
+        }
+
         template <is_db_table_node T, utils::fixed_string str_name>
         constexpr static std::string operator()(const db_expr_node<T, str_name>& v) {
             return std::string(v.str_name_);
@@ -232,6 +237,11 @@ namespace io_utils::impl {
     };
 
     struct value_extractor {
+        template <typename T, utils::fixed_string str_name>
+        constexpr static auto operator()(const utils::property<T, str_name>&) {
+            return std::make_tuple();
+        }
+
         template <is_db_table_node T, utils::fixed_string str_name>
         constexpr static auto operator()(const db_expr_node<T, str_name>&) {
             return std::make_tuple();
