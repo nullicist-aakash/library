@@ -1,3 +1,4 @@
+#include <iostream>
 #include <print>
 #include "io/include.h"
 #include "utils/include.h"
@@ -31,11 +32,8 @@ using Column = utils::property<Person, str>;
 using namespace utils;
 
 int main() {
-    auto sqlite = io_utils::sqlite_store<Person>("/root/CLionProjects/library/storage/sola.sqlite", "person_table");
-    auto expr = Column<"sex">() == value("Male");
-    auto predicate = expr_predicate{expr};
-    for (auto &x: sqlite)
-        if (predicate(x))
-            std::println("{}", x);
-    return 0;
+    auto sqlite = io_utils::sqlite_cache<Person>("/root/CLionProjects/library/storage/sola.sqlite", "person_table");
+
+    for (auto p: sqlite)
+        std::println("{}", p);
 }

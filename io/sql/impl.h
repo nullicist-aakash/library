@@ -31,7 +31,7 @@ namespace io_utils {
                     if (vals...[I] == vals...[J])
                         return false;
             return true;
-        }(), "Found repeating values in the template!");
+        }(), "Found repeating attributes in the header!");
     };
 
     using db_table = db_attrs<db_attr::TABLE>;

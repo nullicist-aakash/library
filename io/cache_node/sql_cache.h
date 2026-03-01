@@ -14,32 +14,31 @@ namespace io_utils {
             return sql.exists(val);
         }
 
-        std::optional<T> get(const T& val) noexcept {
-            return sql.get(val);
+        std::optional<T> get(const T& val) {
+            return sql.at(val);
         }
 
         void remove(const T& val) {
-            sql.remove(val);
+            sql.erase(val);
         }
 
         void clear() {
-            sql.remove_all();
+            sql.clear();
         }
 
         template <bool force=false>
         void insert(const T& val) {
             if constexpr (force)
-                sql.remove(val);
+                sql.upsert(val);
             else {
                 if (sql.exists(val))
                     return;
+                sql.insert(val);
             }
-
-            sql.insert(val);
         }
 
         bool empty() const {
-            return size() == 0;
+            return sql.empty();
         }
 
         [[nodiscard]] std::size_t size() const {
@@ -47,11 +46,32 @@ namespace io_utils {
         }
 
         auto begin() const {
-            return sql.begin();
+            class iterator {
+            public:
+                explicit iterator(const sqlite_store<T>& store)
+                    : gen_(store.read()),
+                      it_(gen_.begin()) {}
+
+                const T& operator*() { return *it_; }
+
+                iterator& operator++() {
+                    ++it_;
+                    return *this;
+                }
+
+                bool operator==(std::default_sentinel_t s) const {
+                    return it_ == s;
+                }
+
+            private:
+                std::generator<T> gen_;                // owns coroutine frame
+                std::remove_cvref_t<decltype(gen_.begin())> it_;       // points into it
+            };
+            return iterator(sql);
         }
 
-        auto end() const {
-            return sql.end();
+        static auto end() {
+            return std::default_sentinel_t{};
         }
     };
 }
