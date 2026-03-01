@@ -96,14 +96,6 @@ namespace io_utils {
             return true;
         }
 
-        constexpr auto begin() noexcept {
-            return std::get<0>(_cache).begin();
-        }
-
-        constexpr auto end() noexcept {
-            return std::get<0>(_cache).end();
-        }
-
         // Returns a tuple of underlying caches
         constexpr auto& get(this auto& self) noexcept  {
             return self._cache;

@@ -5,13 +5,9 @@
 #include <sqlite3.h>
 #include <ranges>
 #include <filesystem>
+#include <generator>
 
 namespace io_utils::impl {
-    enum class query_statement_type {
-        SELECT,
-        DELETE
-    };
-
     template <typename T>
     constexpr T deserialize(sqlite3_stmt* stmt, int counter) {
         static constexpr auto is_type_nullable = utils::is_nullable_v<T>;
@@ -131,6 +127,21 @@ namespace io_utils::impl {
 
         return col_infos;
     }
+
+    template <is_db_table_node T>
+    static consteval auto get_key_col_names() {
+        constexpr auto size = (impl::get_sqlite_col_info<db_col_type::KEY, T>()
+                                                | std::views::transform(&db_col_info::col_name)
+                                                | std::ranges::to<std::vector>()).size();
+        const auto arr = impl::get_sqlite_col_info<db_col_type::KEY, T>()
+                                                | std::views::transform(&db_col_info::col_name)
+                                                | std::ranges::to<std::vector>();
+
+        std::array<std::string_view, size> res;
+        template for (constexpr auto I: utils::get_range_array<size>())
+            res[I] = arr[I];
+        return res;
+    }
 }
 
 namespace io_utils {
@@ -164,6 +175,71 @@ namespace io_utils {
 }
 
 namespace io_utils::impl {
+    enum class query_statement_type {
+        SELECT,
+        DELETE
+    };
+
+    class statement {
+        sqlite3_stmt* stmt = nullptr;
+        sqlite3* db = nullptr;
+
+    public:
+        explicit statement(sqlite3* db_, std::string_view command, const auto&... binds) : db{db_} {
+            using namespace std::string_literals;
+
+            if (auto rc = sqlite3_prepare_v2(db, command.data(), -1, &stmt, nullptr); rc != SQLITE_OK)
+                throw std::runtime_error(std::format("Failed to prepare statement ({}): {}", command, sqlite3_errmsg(db)));
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+            template for (int counter = 1; const auto bind: { binds... }) {
+#pragma GCC diagnostic pop
+                impl::serialize(stmt, bind, counter++);
+            }
+        }
+
+        constexpr statement(statement&) = delete;
+        constexpr statement(statement&& other) noexcept {
+            this->stmt = std::exchange(other.stmt, nullptr);
+            this->db = std::exchange(other.db, nullptr);
+        }
+        constexpr statement& operator=(const statement& other) = delete;
+        constexpr statement& operator=(statement&& other) noexcept {
+            this->stmt = std::exchange(other.stmt, nullptr);
+            this->db = std::exchange(other.db, nullptr);
+            return *this;
+        }
+
+        template <is_db_table_node T>
+        std::generator<T> execute() {
+            T val{};
+            while (true) {
+                if (const auto result = sqlite3_step(stmt); result == SQLITE_ROW) {
+                    auto& [...members] = val;
+                    template for (int counter = 0; auto& member: {members...}) {
+                        member = impl::deserialize<std::remove_cvref_t<decltype(member)>>(stmt, counter++);
+                    }
+                    co_yield val;
+                } else if (result != SQLITE_DONE) {
+                    throw std::runtime_error(std::string("Execution failed: ") + sqlite3_errmsg(sqlite3_db_handle(stmt)));
+                } else {
+                    break;
+                }
+            }
+        }
+
+        void execute() {
+            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
+                throw std::runtime_error(std::string("Execution failed: ") + sqlite3_errmsg(db));
+        }
+
+        constexpr ~statement() {
+            if (stmt != nullptr)
+                sqlite3_finalize(stmt);
+            stmt = nullptr;
+        }
+    };
+
     struct sql_builder {
         template <typename T, utils::fixed_string str_name>
         constexpr static std::string operator()(const utils::property<T, str_name>&) {
@@ -279,6 +355,43 @@ namespace io_utils::impl {
         }
     };
 
+    constexpr bool is_valid_table_name(std::string_view table_name) {
+        if (table_name.empty())
+            return false;
+
+        static constexpr auto is_alpha = [](char c) {
+            if consteval {
+                if (c >= 'a' && c <= 'z')
+                    return true;
+                if (c >= 'A' && c <= 'Z')
+                    return true;
+                return false;
+            }
+            return static_cast<bool>(std::isalpha(c));
+        };
+
+        static constexpr auto is_alnum = [](char c) {
+            if consteval {
+                if (is_alpha(c) || (c >= '0' && c <= '9'))
+                    return true;
+                return false;
+            }
+            return static_cast<bool>(std::isalnum(c));
+        };
+
+        if (table_name[0] != '_' && !is_alpha(table_name[0]))
+            return false;
+
+        for (const auto c: table_name.substr(1)) {
+            if (c == '_' || is_alnum(c))
+                continue;
+
+            return false;
+        }
+
+        return true;
+    }
+
     template <is_db_table_node T>
     constexpr std::string get_create_table_if_exists_command(std::string_view table_name) {
         using namespace std::string_literals;
@@ -334,7 +447,28 @@ namespace io_utils::impl {
             result += "?);";
             return std::define_static_string(result);
         }();
-
+        const auto res = std::string("INSERT INTO "s + table_name);
+        return res + remaining;
+    }
+    template <is_db_table_node T>
+    constexpr std::string get_upsert_statement(std::string_view table_name) {
+        using namespace std::string_literals;
+        static constexpr auto remaining = [] {
+            std::string result = " (";
+            for (int count = 0; const auto& col_info: get_sqlite_col_info<db_col_type::ALL, T>())
+                result += (count++ == 0 ? ""s : ", "s) + std::string(col_info.col_name);
+            result += ") VALUES (";
+            for (std::size_t i = 0; i < get_sqlite_col_info<db_col_type::ALL, T>().size() - 1; ++i)
+                result += "?, ";
+            result += "?) ON CONFLICT(";
+            for (int count = 0; const auto& col_info: get_sqlite_col_info<db_col_type::KEY, T>())
+                result += (count++ == 0 ? ""s : ", "s) + std::string(col_info.col_name);
+            result += ") DO UPDATE SET ";
+            for (int count = 0; const auto& col_info: get_sqlite_col_info<db_col_type::NON_KEY, T>())
+                result += (count++ == 0 ? ""s : ", "s) + std::string(col_info.col_name) + " = excluded." + std::string(col_info.col_name);
+            result += ';';
+            return std::define_static_string(result);
+        }();
         const auto res = std::string("INSERT INTO "s + table_name);
         return res + remaining;
     }
@@ -374,91 +508,18 @@ namespace io_utils {
         std::string table_name;
         sqlite3* db = nullptr;
 
-        class sqlite_iterator {
-            void move_and_read() {
-                if (stmt == nullptr)
-                    return;
-
-                if (auto result = sqlite3_step(stmt); result == SQLITE_ROW) {
-                    template for (int counter = 0; constexpr auto member: std::define_static_array(impl::get_cols<impl::db_col_type::ALL, T>())) {
-                        using mem_type = std::remove_cvref_t<decltype(std::declval<T>().[: member :])>;
-                        val.[: member :] = impl::deserialize<mem_type>(stmt, counter++);
-                    }
-                } else if (result == SQLITE_DONE) {
-                    sqlite3_finalize(stmt);
-                    stmt = nullptr;
-                    val = {};
-                } else {
-                    throw std::runtime_error(std::string("Execution failed: ") + sqlite3_errmsg(sqlite3_db_handle(stmt)));
-                }
-            }
-        public:
-            using iterator_category = std::forward_iterator_tag;
-            using value_type        = T;
-            using difference_type   = std::ptrdiff_t;
-            using pointer           = const T*;
-            using reference         = const T&;
-
-            explicit sqlite_iterator(sqlite3_stmt* _stmt) : stmt (_stmt) {
-                move_and_read();
-            }
-
-            reference operator*() const {
-                return val;
-            }
-
-            pointer operator->() const {
-                return &(**this);
-            }
-
-            sqlite_iterator& operator++() {
-                move_and_read();
-                return *this;
-            }
-
-            sqlite_iterator operator++(int) {
-                sqlite_iterator tmp = *this;
-                ++(*this);
-                tmp.stmt = nullptr; // Make sure it is not used again
-                return tmp;
-            }
-
-            bool operator==(const sqlite_iterator& other) const {
-                return stmt == other.stmt;
-            }
-
-            bool operator!=(const sqlite_iterator& other) const {
-                return !(*this == other);
-            }
-
-        private:
-            sqlite3_stmt* stmt;
-            T val{};
-        };
-
-        static consteval auto get_key_col_names() {
-            constexpr auto size = (impl::get_sqlite_col_info<impl::db_col_type::KEY, T>()
-                                                    | std::views::transform(&impl::db_col_info::col_name)
-                                                    | std::ranges::to<std::vector>()).size();
-            const auto arr = impl::get_sqlite_col_info<impl::db_col_type::KEY, T>()
-                                                    | std::views::transform(&impl::db_col_info::col_name)
-                                                    | std::ranges::to<std::vector>();
-
-            std::array<std::string_view, size> res;
-            template for (constexpr auto I: utils::get_range_array<size>())
-                res[I] = arr[I];
-            return res;
-        }
+        template <typename U>
+        friend std::generator<T> read(
+            const sqlite_store& store,
+            const utils::expr<U>& expression
+        ) requires (expression.get_node_data_type() == utils::data_type::BOOL);
 
     public:
-        using value_type = T;
-        using size_type = std::size_t;
-        using key_compare = impl::db_node_comparator<T>;
-        using iterator = sqlite_iterator;
-        using const_iterator = sqlite_iterator;
-
         explicit sqlite_store(const std::filesystem::path& db_path, std::string _table_name) : table_name(std::move(_table_name)) {
             using namespace std::string_literals;
+
+            if (!impl::is_valid_table_name(table_name))
+                throw std::invalid_argument("Table name is not a valid sqlite table name: "s + table_name);
 
             if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK)
                 throw std::runtime_error("Cannot open database: "s + sqlite3_errmsg(db));
@@ -482,121 +543,80 @@ namespace io_utils {
         }
 
         std::optional<T> at(const T& val) const {
-            using namespace std::string_literals;
-            sqlite3_stmt* stmt = nullptr;
-            std::string query = impl::get_broad_query_statement<T, impl::query_statement_type::SELECT>(table_name);
-            if (auto rc = sqlite3_prepare_v2(db, query.c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
-                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+            const auto& [...members] = impl::get_cols<impl::db_col_type::KEY, T>(val);
+            for (
+                auto statement = impl::statement(db, impl::get_broad_query_statement<T, impl::query_statement_type::SELECT>(table_name), members...);
+                auto ret: statement.execute<T>()
+            )
+                return ret;
 
-            template for (int counter = 1; constexpr auto& member: impl::get_cols<impl::db_col_type::KEY, T>(val)) {
-                serialize(stmt, member, counter++);
-            }
-            sqlite_iterator itr(stmt);
-
-            if (itr == end())
-                return std::nullopt;
-
-            return *itr++;
+            return std::nullopt;
         }
 
-        template <typename U>
-        sqlite_iterator query(const utils::expr<U>& expression) const requires (expression.get_node_data_type() == utils::data_type::BOOL) {
-            using namespace std::string_literals;
-            std::string statement = "SELECT * FROM "s + table_name + " WHERE "s + expression.visit(impl::sql_builder{}) + " ORDER BY ";
+        std::size_t size() const {
+            struct [[=db_table{}]] size_ret {
+                [[=db_key{}]]
+                std::int64_t size{};
+            };
 
-            for (int count = 0; auto& name: get_key_col_names())
-                statement += (count++ == 0 ? ""s : ", "s) + std::string(name);
+            for (
+                auto statement = impl::statement(db, std::string("SELECT COUNT(*) FROM ") + table_name);
+                auto [size]: statement.execute<size_ret>()
+            )
+                return static_cast<std::size_t>(size);
 
-            sqlite3_stmt* stmt = nullptr;
-
-            if (const auto rc = sqlite3_prepare_v2(db, statement.c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
-                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
-
-            // bind arguments
-            template for (int counter = 1; auto entry: expression.visit(impl::value_extractor{}))
-                impl::serialize(stmt, entry, counter++);
-
-            return sqlite_iterator(stmt);
-        }
-
-        sqlite_iterator begin() const {
-            using namespace std::string_literals;
-            sqlite3_stmt* stmt;
-            if (auto rc = sqlite3_prepare_v2(db, impl::get_broad_query_statement<T, impl::query_statement_type::SELECT, true>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
-                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
-
-            return sqlite_iterator(stmt);
-        }
-
-        sqlite_iterator end() const {
-            return sqlite_iterator(nullptr);
-        }
-
-        size_type size() const {
-            using namespace std::string_literals;
-
-            sqlite3_stmt* stmt;
-            if (const auto rc = sqlite3_prepare_v2(db, ("SELECT COUNT(*) FROM "s + table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
-                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
-
-            if (sqlite3_step(stmt) == SQLITE_ROW)
-                return impl::deserialize<std::size_t>(stmt, 0);
-
-            sqlite3_finalize(stmt);
             return 0;
         }
 
         bool empty() const {
-            return size() > 0;
+            return size() == 0;
         }
 
         bool contains(const T& val) const {
-            return get(val).has_value();
+            return at(val).has_value();
         }
 
         void insert(const T& val) {
-            using namespace std::string_literals;
-            sqlite3_stmt* stmt;
-            if (auto rc = sqlite3_prepare_v2(db, impl::get_insert_statement<T>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
-                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+            const auto& [...members] = impl::get_cols<impl::db_col_type::ALL, T>(val);
+            impl::statement(db, impl::get_insert_statement<T>(table_name), members...).execute();
+        }
 
-            constexpr auto ctx = std::meta::access_context::current();
-            template for (int counter = 1; constexpr auto member: std::define_static_array(std::meta::nonstatic_data_members_of(^^T, ctx))) {
-                impl::serialize(stmt, val.[: member :], counter++);
-            }
-
-            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
-                throw std::runtime_error("Execution failed: "s + sqlite3_errmsg(db));
-
-            sqlite3_finalize(stmt);
+        void upsert(const T& val) {
+            const auto& [...members] = impl::get_cols<impl::db_col_type::ALL, T>(val);
+            impl::statement(db, impl::get_upsert_statement<T>(table_name), members...).execute();
         }
 
         void erase(const T& val) {
-            using namespace std::string_literals;
-            sqlite3_stmt* stmt;
-            if (auto rc = sqlite3_prepare_v2(db, impl::get_broad_query_statement<T, impl::query_statement_type::DELETE>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
-                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
-
-            template for (int counter = 1; constexpr auto& member: impl::get_cols<impl::db_col_type::KEY, T>(val)) {
-                impl::serialize(stmt, member, counter++);
-            }
-
-            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
-                throw std::runtime_error("Execution failed: "s + sqlite3_errmsg(db));
-
-            sqlite3_finalize(stmt);
+            const auto& [...members] = impl::get_cols<impl::db_col_type::KEY, T>(val);
+            impl::statement(db, impl::get_broad_query_statement<T, impl::query_statement_type::DELETE>(table_name), members...).execute();
         }
 
         void clear() {
+            impl::statement(db, impl::get_broad_query_statement<T, impl::query_statement_type::DELETE, true>(table_name)).execute();
+        }
+
+        template <typename U>
+        std::generator<T> read(const utils::expr<U>& expression) const requires (expression.get_node_data_type() == utils::data_type::BOOL)
+        {
             using namespace std::string_literals;
-            sqlite3_stmt* stmt;
-            if (auto rc = sqlite3_prepare_v2(db, impl::get_broad_query_statement<T, impl::query_statement_type::DELETE, true>(table_name).c_str(), -1, &stmt, nullptr); rc != SQLITE_OK)
-                throw std::runtime_error("Failed to prepare statement: "s + sqlite3_errmsg(db));
+            std::string query = std::format("SELECT * FROM {} WHERE {} ORDER BY ", table_name, expression.visit(impl::sql_builder{}));
+            for (int count = 0; auto& name: impl::get_key_col_names<T>())
+                query += (count++ == 0 ? ""s : ", "s) + std::string(name);
 
-            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
-                throw std::runtime_error("Execution failed: "s + sqlite3_errmsg(db));
+            const auto& [...entry] = expression.visit(impl::value_extractor{});
 
-            sqlite3_finalize(stmt);
+            for (auto statement = impl::statement(db, query + ";", entry...); auto res: statement.execute<T>())
+                co_yield res;
+        }
+
+        std::generator<T> read() const {
+            using namespace std::string_literals;
+            std::string query = std::format("SELECT * FROM {} ORDER BY ", table_name);
+            for (int count = 0; auto& name: impl::get_key_col_names<T>())
+                query += (count++ == 0 ? ""s : ", "s) + std::string(name);
+
+            for (auto statement = impl::statement(db, query + ";"); auto res: statement.execute<T>())
+                co_yield res;
         }
 
         ~sqlite_store() {

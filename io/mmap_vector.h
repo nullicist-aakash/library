@@ -45,10 +45,6 @@ namespace io_utils::impl {
 namespace io_utils {
     template <impl::mmap_vector_type T>
     struct mmaped_vector {
-        using value_type = T;
-        using iterator = T*;
-        using const_iterator = const T*;
-        using size_type = std::size_t;
         using header = impl::header<T>;
 
         static_assert(sizeof(header) % sizeof(T) == 0);
@@ -67,7 +63,7 @@ namespace io_utils {
                 struct stat st{};
                 fstat(fd, &st);
 
-                return st.st_size;
+                return static_cast<std::size_t>(st.st_size);
             }();
 
             const auto my_page_size_bytes = get_my_page_size_bytes();
@@ -79,7 +75,7 @@ namespace io_utils {
             capacity_ = requested_size_bytes / sizeof(T);
 
             if (file_size_bytes != requested_size_bytes)
-                ::ftruncate(fd, requested_size_bytes);
+                std::ignore = ::ftruncate(fd, static_cast<std::int64_t>(requested_size_bytes));
 
             void* ptr = ::mmap(nullptr, requested_size_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
             if (ptr == MAP_FAILED)
@@ -111,8 +107,7 @@ namespace io_utils {
         }
 
         [[nodiscard]] auto& operator[](this auto& self, const std::size_t index) noexcept {
-            const auto start_index = self.data + (index + zero_offset_in_elems) * sizeof(T);
-            return *reinterpret_cast<T*>(start_index);
+            return *(self.begin() + index);
         }
 
         [[nodiscard]] auto& at(this auto& self, const std::size_t index) {
@@ -195,7 +190,7 @@ namespace io_utils {
         void expand_storage() {
             const auto old_length = capacity_ * sizeof(T);
             const auto new_length = old_length + get_my_page_size_bytes();
-            if (::ftruncate(fd, new_length) != 0)
+            if (::ftruncate(fd, static_cast<std::int64_t>(new_length)) != 0)
                 throw std::system_error(errno, std::generic_category(), "ftruncate failed");
             const auto new_addr = mremap(static_cast<void*>(data), old_length, new_length, MREMAP_MAYMOVE);
             if (new_addr == MAP_FAILED)

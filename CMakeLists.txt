@@ -34,6 +34,7 @@ add_executable(library main.cpp
 target_compile_options(library PRIVATE
     -freflection
     # -fanalyzer
+    -Wno-mismatched-new-delete
 
     # ===== Warnings: Make the compiler angry =====
     -Wall

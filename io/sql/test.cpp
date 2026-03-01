@@ -80,6 +80,12 @@ namespace {
         constexpr std::string_view insert_statement = std::define_static_string(get_insert_statement<valid_db_table>("table_name_here"));
         static_assert(insert_statement == "INSERT INTO table_name_here (x, en, up) VALUES (?, ?, ?);"sv, insert_statement);
         return true;
+    }());
+
+    static_assert([] {
+        constexpr std::string_view statement = std::define_static_string(get_upsert_statement<valid_db_table>("table_name_here"));
+        static_assert(statement == "INSERT INTO table_name_here (x, en, up) VALUES (?, ?, ?) ON CONFLICT(x) DO UPDATE SET en = excluded.en, up = excluded.up;"sv, statement);
+        return true;
      }());
 
     static_assert([] {
