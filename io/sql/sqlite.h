@@ -2,12 +2,13 @@
 #include "impl.h"
 #include "../../utils/floating.h"
 #include "../../utils/concepts.h"
+#include "../../utils/format.h"
 #include <sqlite3.h>
 #include <ranges>
 #include <filesystem>
 #include <generator>
+#include <format>
 #include <spdlog/spdlog.h>
-#include <fmt/ranges.h>
 
 namespace io_utils::impl {
     template <typename T>
@@ -55,6 +56,21 @@ namespace io_utils::impl {
                 return static_cast<float>(value);
             }
             return value;
+        } else if constexpr (data_type == db_data_type::DATE) {
+            const auto value = deserialize<std::int64_t>(stmt, counter);
+            const auto year = static_cast<int>(value / 10000);
+            const auto month = static_cast<int>((value / 100) % 100);
+            const auto day = static_cast<int>(value % 100);
+            return std::chrono::year{year} / month / day;
+        } else if constexpr (data_type == db_data_type::TIME) {
+            const auto value = deserialize<std::int64_t>(stmt, counter);
+            const auto hour = static_cast<int>(value / 10000);
+            const auto min = static_cast<int>((value / 100) % 100);
+            const auto sec = static_cast<int>(value % 100);
+            return std::chrono::hh_mm_ss(std::chrono::hours{hour} + std::chrono::minutes{min} + std::chrono::seconds{sec});
+        } else if constexpr (data_type == db_data_type::DATETIME) {
+            const auto value = deserialize<std::int64_t>(stmt, counter);
+            return T(std::chrono::nanoseconds(value));
         } else {
             constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
             static_assert(false, error);
@@ -98,6 +114,12 @@ namespace io_utils::impl {
                 sqlite3_bind_double(stmt, counter, repr);
             else if constexpr (data_type == db_data_type::TEXT)
                 sqlite3_bind_text(stmt, counter, repr.data(), -1, SQLITE_TRANSIENT);
+            else if constexpr (data_type == db_data_type::DATE)
+                serialize(stmt, static_cast<int>(repr.year()) * 10000 + static_cast<int>(static_cast<unsigned>(repr.month())) * 100 + static_cast<int>(static_cast<unsigned>(repr.day())), counter);
+            else if constexpr (data_type == db_data_type::TIME)
+                serialize(stmt, repr.hours().count() * 10000 + repr.minutes().count() * 100 + repr.seconds().count(), counter);
+            else if constexpr (data_type == db_data_type::DATETIME)
+                serialize(stmt, std::chrono::duration_cast<std::chrono::nanoseconds>(repr.time_since_epoch()).count(), counter);
             else {
                 constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
                 static_assert(false, error);
@@ -145,11 +167,24 @@ namespace io_utils::impl {
         return res;
     }
 
+    static constexpr auto get_db_data_type_to_store(db_data_type dt) {
+        if (dt == db_data_type::FLOAT)
+            return db_data_type::FLOAT;
+        if (dt == db_data_type::INTEGER)
+            return db_data_type::INTEGER;
+        if (dt == db_data_type::TEXT)
+            return db_data_type::TEXT;
+        if (dt == db_data_type::DATE || dt == db_data_type::TIME || dt == db_data_type::DATETIME)
+            return db_data_type::INTEGER;
+        throw std::runtime_error("Got invalid db data type!");
+    }
+
     static std::optional<std::string> fast_execute(sqlite3* db, std::string_view command) {
         SPDLOG_DEBUG("Running the following query on SQLite database: '{}'", command);
         char* errMsg = nullptr;
         if (const auto rc = sqlite3_exec(db, command.data(), nullptr, nullptr, &errMsg); rc != SQLITE_OK) {
             auto error = std::string(errMsg);
+            SPDLOG_ERROR("{}", error);
             sqlite3_free(errMsg);
             return error;
         }
@@ -170,9 +205,15 @@ namespace io_utils {
                         return utils::data_type::DOUBLE;
                     if (value.data_type == impl::db_data_type::TEXT)
                         return utils::data_type::STRING;
+                    if (value.data_type == impl::db_data_type::DATE)
+                        return utils::data_type::DATE;
+                    if (value.data_type == impl::db_data_type::TIME)
+                        return utils::data_type::TIME;
+                    if (value.data_type == impl::db_data_type::DATETIME)
+                        return utils::data_type::DATETIME;
                 }
 
-            throw std::runtime_error("Could not find the column name!"s + std::string_view(str_name));
+            throw std::runtime_error(std::format("Could not determine the column type for {}::{}", std::meta::identifier_of(^^T), std::string_view(str_name)));
         }();
         constexpr static auto str_name_ = [] {
             using namespace std::string_literals;
@@ -196,12 +237,11 @@ namespace io_utils::impl {
     class statement {
         sqlite3_stmt* stmt = nullptr;
         friend class bulk_statement;
-
     public:
         explicit statement(sqlite3* db, std::string_view command, const auto&... binds) {
             SPDLOG_DEBUG("Preparing the following query on SQLite database: '{}'", command);
             if constexpr (sizeof...(binds) > 0)
-                SPDLOG_DEBUG("Query Params: '{}'", fmt::join(std::forward_as_tuple(binds...), "', '"));
+                SPDLOG_DEBUG("Query Params: '{}'", utils::format_join("', '", binds...));
             using namespace std::string_literals;
 
             if (auto rc = sqlite3_prepare_v2(db, command.data(), -1, &stmt, nullptr); rc != SQLITE_OK)
@@ -236,7 +276,9 @@ namespace io_utils::impl {
                     }
                     co_yield val;
                 } else if (result != SQLITE_DONE) {
-                    throw std::runtime_error(std::string("Execution failed: ") + sqlite3_errmsg(sqlite3_db_handle(stmt)));
+                    std::string error = std::format("Execution failed: {}", sqlite3_errmsg(sqlite3_db_handle(stmt)));
+                    SPDLOG_ERROR(error);
+                    throw std::runtime_error(error);
                 } else {
                     break;
                 }
@@ -244,8 +286,11 @@ namespace io_utils::impl {
         }
 
         void execute() {
-            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
-                throw std::runtime_error(std::string("Execution failed: ") + sqlite3_errmsg(sqlite3_db_handle(stmt)));
+            if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE) {
+                std::string error = std::format("Execution failed: {}", sqlite3_errmsg(sqlite3_db_handle(stmt)));
+                SPDLOG_ERROR(error);
+                throw std::runtime_error(std::move(error));
+            }
         }
 
         constexpr ~statement() {
@@ -283,15 +328,21 @@ namespace io_utils::impl {
             return *this;
         }
 
-        std::optional<std::string> execute(std::string_view command, const auto&... binds) noexcept {
+        void execute(std::string_view command, const auto&... binds) {
+            if (state == current_state::ERROR)
+                throw std::runtime_error("State was not reset from previous error!");
+
             try {
-                auto stmt = statement(db, command, binds...);
-                stmt.execute();
-            } catch (const std::runtime_error& e) {
+                statement(db, command, binds...).execute();
+            } catch (...) {
                 state = current_state::ERROR;
-                return std::string(e.what());
+                throw;
             }
-            return std::nullopt;
+            state = current_state::OK;
+        }
+
+        void reset_state_to_ok() {
+            state = current_state::OK;
         }
 
         std::optional<std::string> finalize() noexcept {
@@ -316,7 +367,8 @@ namespace io_utils::impl {
 
         ~bulk_statement() {
             if (state == current_state::OK)
-                std::ignore = finalize();
+                if (auto res = finalize(); res.has_value())
+                    SPDLOG_ERROR("Commit failed: {}", *res);
 
             if (state == current_state::ERROR) {
                 // if rollback failed, close db
@@ -427,6 +479,12 @@ namespace io_utils::impl {
                 return std::make_tuple(v.value_);
             else if constexpr (type == utils::data_type::STRING)
                 return std::make_tuple(v.value_);
+            else if constexpr (type == utils::data_type::DATE)
+                return std::make_tuple(v.value_);
+            else if constexpr (type == utils::data_type::TIME)
+                return std::make_tuple(v.value_);
+            else if constexpr (type == utils::data_type::DATETIME)
+                return std::make_tuple(v.value_);
             else {
                 static_assert(false, std::string("Invalid type passed: ") + utils::to_string(type));
                 std::unreachable();
@@ -488,7 +546,7 @@ namespace io_utils::impl {
             std::string result = " (\n";
             const auto col_infos = get_sqlite_col_info<db_col_type::ALL, T>();
             for (const auto& col_info: col_infos) {
-                result += std::string("\t") + std::string(col_info.col_name) + " " + utils::get_enum_name(col_info.data_type);
+                result += std::string("\t") + std::string(col_info.col_name) + " " + utils::get_enum_name(get_db_data_type_to_store(col_info.data_type));
                 if (!col_info.is_null)
                     result += " NOT NULL";
                 if (!col_info.valid_values.empty()) {

@@ -2,6 +2,9 @@
 #include <type_traits>
 #include <meta>
 #include <format>
+#include <optional>
+#include <string_view>
+#include <string>
 
 namespace utils {
     struct universal_formatter {
@@ -11,11 +14,9 @@ namespace utils {
         auto format(T const& t, auto& ctx) const {
             template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^T)))
                 if (t == [:e:]) {
-                    auto out = std::format_to(ctx.out(), "{}", std::meta::identifier_of(e));
-                    return out;
+                    return std::format_to(ctx.out(), "{}", std::meta::identifier_of(e));
                 }
-            auto out = std::format_to(ctx.out(), "<unnamed>");
-            return out;
+            return std::format_to(ctx.out(), "<unnamed>");
         }
 
         template <typename T>
@@ -57,4 +58,42 @@ namespace utils {
             return out;
         }
     };
+
+    std::string format_join(std::string_view sep, const auto&... vals)
+    {
+        std::string result;
+        bool first = true;
+
+        template for (auto& elem : {vals...})
+        {
+            if (!first)
+                result += sep;
+
+            first = false;
+            result += std::format("{}", elem);
+        }
+
+        return result;
+    }
 }
+
+template <typename T, typename CharT>
+struct std::formatter<std::optional<T>, CharT> : std::formatter<T, CharT>
+{
+    using base = std::formatter<T, CharT>;
+
+    template <typename ParseContext>
+    constexpr auto parse(ParseContext& ctx)
+    {
+        // Let the underlying formatter parse format specifiers
+        return base::parse(ctx);
+    }
+
+    template <typename FormatContext>
+    auto format(const std::optional<T>& opt, FormatContext& ctx) const
+    {
+        if (opt)
+            return base::format(*opt, ctx);
+        return std::format_to(ctx.out(), "nullopt");
+    }
+};

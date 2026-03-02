@@ -1,6 +1,7 @@
 #include "expression_tree.h"
 
 using namespace std::string_view_literals;
+using namespace std::chrono_literals;
 using namespace utils;
 
 namespace {
@@ -15,8 +16,17 @@ namespace {
         Gender gender;
     };
 
+    struct Date {
+        std::chrono::time_point<std::chrono::steady_clock> tp;
+        std::chrono::hh_mm_ss<std::chrono::seconds> hhmmss;
+        std::chrono::year_month_day day;
+    };
+
     template <fixed_string str>
-    using Column = property<ABCD, str>;
+    using ABCDColumn = property<ABCD, str>;
+
+    template <fixed_string str>
+    using DateColumn = property<Date, str>;
 
     static_assert([] {
         std::vector values = {
@@ -27,7 +37,7 @@ namespace {
             ABCD{5, Gender::Female},
             ABCD{6, Gender::Hizda}
         };
-        auto expression  = Column<"gender">() == value("Male");
+        auto expression  = ABCDColumn<"gender">() == value("Male");
         auto predicate = expr_predicate{expression};
         std::vector<int> output;
         for (auto &x: values)
@@ -35,5 +45,26 @@ namespace {
                 output.push_back(x.id);
 
         return output.size() == 2 && output[0] == 1 && output[1] == 4;
+    }());
+
+    static_assert([] {
+        std::vector values = {
+            Date{std::chrono::time_point<std::chrono::steady_clock>(0s), std::chrono::hh_mm_ss(18h + 12min + 0s), 2010y / 1 / 1},
+            Date{std::chrono::time_point<std::chrono::steady_clock>(5s), std::chrono::hh_mm_ss(18h + 12min + 5s), 2015y / 1 / 1},
+            Date{std::chrono::time_point<std::chrono::steady_clock>(2s), std::chrono::hh_mm_ss(18h + 12min + 2s), 2012y / 1 / 1},
+            Date{std::chrono::time_point<std::chrono::steady_clock>(7s), std::chrono::hh_mm_ss(18h + 12min + 7s), 2017y / 1 / 1}
+        };
+        auto below_expression = (DateColumn<"tp">() <= value(std::chrono::time_point<std::chrono::steady_clock>(3s))) && (DateColumn<"hhmmss">() <= value(std::chrono::hh_mm_ss(18h + 12min + 3s))) && (DateColumn<"day">() <= value(2013y / 1 / 1));
+        auto above_expression = (DateColumn<"tp">() >= value(std::chrono::time_point<std::chrono::steady_clock>(3s))) && (DateColumn<"hhmmss">() >= value(std::chrono::hh_mm_ss(18h + 12min + 3s))) && (DateColumn<"day">() >= value(2013y / 1 / 1));
+
+        int below_count = 0, above_count = 0;
+        for (auto &x: values) {
+            if (expr_predicate{below_expression}(x))
+                ++below_count;
+            if (expr_predicate{above_expression}(x))
+                ++above_count;
+        }
+
+        return above_count == 2 && below_count == 2;
     }());
 }

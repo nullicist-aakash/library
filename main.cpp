@@ -4,9 +4,10 @@
 #include "io/include.h"
 #include "utils/include.h"
 #include <spdlog/spdlog.h>
-
+using namespace utils;
 using namespace io_utils::impl;
 using namespace io_utils;
+using namespace std::chrono_literals;
 
 enum class Sex {
     Male,
@@ -26,28 +27,24 @@ struct [[=db_attrs<db_attr::TABLE, db_attr::INDEX_COLUMN_NAME_AS_ID>{}]] Person 
     std::string job_title;
 };
 
+struct [[=db_attrs<db_attr::TABLE, db_attr::INDEX_COLUMN_NAME_AS_ID>{}]] Person2 {
+    [[=db_key{}]]
+    int index;
+    std::chrono::time_point<std::chrono::system_clock> tp;
+    std::optional<std::chrono::hh_mm_ss<std::chrono::seconds>> hhmmss;
+    std::chrono::year_month_day day;
+};
+
 template <> struct std::formatter<Sex> : utils::universal_formatter { };
 template <> struct std::formatter<Person> : utils::universal_formatter { };
-template <> struct fmt::formatter<Sex> : utils::universal_formatter { };
-template <> struct fmt::formatter<Person> : utils::universal_formatter { };
-template <utils::fixed_string str>
-using Column = utils::property<Person, str>;
-
-using namespace utils;
-
-struct Person2 {
-    int index;
-    Sex sex;
-};
+template <> struct std::formatter<Person2> : utils::universal_formatter { };
 
 int main() {
     spdlog::set_pattern("[%T] [%^%l%$] [%s:%!#%#] %v");
     spdlog::set_level(spdlog::level::debug);
 
-    auto sqlite = io_utils::sqlite_store<Person>("/root/CLionProjects/library/storage/sola.sqlite", "person_table");
-    sqlite.clear();
-    sqlite.insert(read_csv<Person>("/root/CLionProjects/library/storage/people-500000.csv"));
+    auto sqlite = io_utils::sqlite_store<Person2>("/root/CLionProjects/library/storage/sola.sqlite", "time_table");
 
-    for (const auto& val: sqlite.read())
-        std::println("{}", val);
+    for (auto x: sqlite.read())
+        std::println("{}", x);
 }

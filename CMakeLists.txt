@@ -90,7 +90,7 @@ target_compile_options(library PRIVATE
     -fno-omit-frame-pointer
     -fno-optimize-sibling-calls
     -g3
-    -O2
+    -O0
 
     # ===== Extra paranoia =====
     -fstack-protector-strong
