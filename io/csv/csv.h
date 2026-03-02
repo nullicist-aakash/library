@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <string>
 #include <generator>
+#include <spdlog/spdlog.h>
 #include "../../utils/parser.h"
 
 #pragma GCC diagnostic push
@@ -85,6 +86,7 @@ namespace io_utils::impl {
 namespace io_utils {
     template <impl::csv_type T>
     std::generator<T> read_csv(std::filesystem::path filename) {
+        SPDLOG_INFO("Reading the csv file for type {}: {}", std::meta::identifier_of(^^T), filename.c_str());
         using namespace std::string_literals;
         static constexpr auto num_members = impl::get_num_members<T>();
         impl::CSVReader<num_members, impl::trim_chars<' '>, impl::double_quote_escape<',', '\"'>> reader_(filename.c_str());

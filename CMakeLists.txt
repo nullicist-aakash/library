@@ -109,10 +109,12 @@ find_package(Boost 1.90 REQUIRED COMPONENTS json)
 find_package(fmt CONFIG REQUIRED)
 find_package(CURL REQUIRED)
 find_package(SQLite3 REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
 
 target_link_libraries(library PRIVATE
     fmt::fmt
     Boost::json
     CURL::libcurl
     SQLite::SQLite3
+    spdlog::spdlog
 )
