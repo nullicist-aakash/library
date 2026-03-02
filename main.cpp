@@ -42,9 +42,5 @@ template <> struct std::formatter<Person2> : utils::universal_formatter { };
 int main() {
     spdlog::set_pattern("[%T] [%^%l%$] [%s:%!#%#] %v");
     spdlog::set_level(spdlog::level::debug);
-
-    auto sqlite = io_utils::sqlite_store<Person>("/root/CLionProjects/library/storage/sola.sqlite", "person_table");
-    // sqlite.clear();
-    sqlite.insert(read_csv<Person>("/root/CLionProjects/library/storage/people-500000.csv"));
-
+    auto sqlite = io_utils::sqlite_store<Person2>("/root/CLionProjects/library/storage/sola.sqlite", "temp_table");
 }
