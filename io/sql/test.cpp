@@ -6,6 +6,7 @@ using namespace impl;
 #include <string_view>
 
 using namespace std::string_view_literals;
+using namespace std::chrono_literals;
 
 namespace {
     enum class ENUM {
@@ -51,6 +52,12 @@ namespace {
     static_assert(get_db_data_type<std::optional<double>>() == db_data_type::FLOAT);
     static_assert(get_db_data_type<std::unique_ptr<double>>() == db_data_type::FLOAT);
     static_assert(get_db_data_type<std::shared_ptr<double>, false>() == std::nullopt);
+    static_assert(get_db_data_type<std::chrono::hh_mm_ss<std::chrono::seconds>>() == db_data_type::TIME);
+    static_assert(get_db_data_type<std::chrono::hh_mm_ss<std::chrono::hours>>() == db_data_type::TIME);
+    static_assert(get_db_data_type<std::chrono::hh_mm_ss<std::chrono::minutes>>() == db_data_type::TIME);
+    static_assert(get_db_data_type<std::chrono::year_month_day>() == db_data_type::DATE);
+    static_assert(get_db_data_type<std::chrono::time_point<std::chrono::system_clock>>() == db_data_type::DATETIME);
+    static_assert(get_db_data_type<std::chrono::time_point<std::chrono::steady_clock>>() == db_data_type::DATETIME);
 
     static_assert(!is_db_table_node<non_db_table>);
     static_assert(!is_db_table_node<potential_db_table>);
@@ -62,6 +69,11 @@ namespace {
 
     static_assert(serialize(1) == 1);
     static_assert(serialize(ENUM::VAL1) == "VAL1");
+    static_assert(serialize(std::chrono::hh_mm_ss<std::chrono::seconds>()).to_duration() == std::chrono::hh_mm_ss<std::chrono::seconds>().to_duration());
+    static_assert(serialize(std::chrono::hh_mm_ss(1h + 5s)).to_duration() == std::chrono::hh_mm_ss(1h + 5s).to_duration());
+    static_assert(serialize(std::chrono::hh_mm_ss(18h + 12min + 5s)).to_duration() == std::chrono::hh_mm_ss(18h + 12min + 5s).to_duration());
+    static_assert(serialize(2011y / 1 / 1) == 2011y / 1 / 1);
+    static_assert(serialize(std::chrono::time_point<std::chrono::steady_clock>(101s)) == std::chrono::time_point<std::chrono::steady_clock>(101s));
 }
 
 namespace {

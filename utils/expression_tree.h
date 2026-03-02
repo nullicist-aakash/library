@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <meta>
 #include <utility>
+#include <chrono>
 
 #include "strings.h"
 #include "parser.h"
@@ -15,7 +16,10 @@ namespace utils {
         CHAR,
         INT,
         DOUBLE,
-        STRING
+        STRING,
+        DATE,
+        TIME,
+        DATETIME
     };
 
     enum class unary_op {
@@ -55,6 +59,12 @@ namespace utils {
                 return data_type::DOUBLE;
             else if constexpr (std::is_enum_v<T> || std::convertible_to<T, std::string_view>)
                 return data_type::STRING;
+            else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::chrono::hh_mm_ss)
+                return data_type::TIME;
+            else if constexpr (std::same_as<T, std::chrono::year_month_day>)
+                return data_type::DATE;
+            else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::chrono::time_point)
+                return data_type::DATETIME;
             else if constexpr (assert_on_fail) {
                 static_assert(false, std::string("Unsupported type ") + std::string(std::meta::display_string_of(^^T)));
                 std::unreachable();
@@ -298,8 +308,7 @@ namespace utils {
             constexpr auto ctx = std::meta::access_context::current();
             template for (constexpr auto member: std::define_static_array(std::meta::nonstatic_data_members_of(^^U, ctx))) {
                 if constexpr (std::string_view(std::meta::identifier_of(member)) == std::string_view(str_name)) {
-                    const auto& mem = val.[:member:];
-                    return value(mem).value_;
+                    return this->operator()(value(val.[:member:]), val);
                 }
             }
             throw std::runtime_error("Some bug occurred, member should have been found by now!"s + std::string_view(str_name));
@@ -307,7 +316,10 @@ namespace utils {
 
         template <typename U, typename ValType>
         constexpr auto operator()(const value<U>& v, const ValType&) const  {
-            return v.value_;
+            if constexpr (value<U>::node_data_type == data_type::TIME)
+                return v.value_.to_duration();
+            else
+                return v.value_;
         }
 
         template <typename U, unary_op operation, typename ValType>
@@ -341,7 +353,7 @@ namespace utils {
             else if constexpr (operation == binary_op::LESS_THAN)
                 return v.left_.visit(*this, val) < v.right_.visit(*this, val);
             else if constexpr (operation == binary_op::GREATER_THAN_OR_EQUALS)
-                return v.left_.visit(*this, val) >= + v.right_.visit(*this, val);
+                return v.left_.visit(*this, val) >= v.right_.visit(*this, val);
             else if constexpr (operation == binary_op::LESS_THAN_OR_EQUALS)
                 return v.left_.visit(*this, val) <= v.right_.visit(*this, val);
             else if constexpr (operation == binary_op::AND)

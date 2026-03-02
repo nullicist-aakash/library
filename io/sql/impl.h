@@ -5,13 +5,9 @@
 #include <string>
 #include <vector>
 #include <meta>
+#include <chrono>
 
-#include "../../utils/concepts.h"
-#include "../../utils/enums.h"
-#include "../../utils/reflection.h"
-#include "../../utils/strings.h"
-#include "../../utils/expression_tree.h"
-#include "../../utils/parser.h"
+#include "../../utils/include.h"
 
 namespace io_utils {
     enum class db_attr {
@@ -49,7 +45,10 @@ namespace io_utils::impl {
     enum class db_data_type {
         INTEGER,
         FLOAT,
-        TEXT
+        TEXT,
+        DATE,
+        TIME,
+        DATETIME
     };
 
     struct db_col_info {
@@ -112,6 +111,12 @@ namespace io_utils::impl {
             return get_db_data_type<typename T::value_type>();
         else if constexpr (utils::is_unique_ptr_v<T>)
             return get_db_data_type<typename T::element_type>();
+        else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::chrono::hh_mm_ss)
+            return db_data_type::TIME;
+        else if constexpr (std::same_as<T, std::chrono::year_month_day>)
+            return db_data_type::DATE;
+        else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::chrono::time_point)
+            return db_data_type::DATETIME;
         else if constexpr (assert_on_error) {
             constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
             static_assert(false, error);
@@ -183,7 +188,7 @@ namespace io_utils::impl {
     template <typename T> requires (!utils::is_nullable_v<T>)
     constexpr auto serialize(const T& obj) {
         constexpr static auto col_type = get_db_data_type<T>();
-        if constexpr (col_type == db_data_type::INTEGER || col_type == db_data_type::FLOAT)
+        if constexpr (col_type == db_data_type::INTEGER || col_type == db_data_type::FLOAT || col_type == db_data_type::DATE || col_type == db_data_type::TIME || col_type == db_data_type::DATETIME)
             return obj;
         else if constexpr (col_type == db_data_type::TEXT && std::convertible_to<T, std::string_view>)
             return std::string(std::string_view(obj));
