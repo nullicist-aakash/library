@@ -14,7 +14,8 @@ namespace io_utils::impl {
     enum class sqlite_data_type {
         INTEGER,
         REAL,
-        TEXT
+        TEXT,
+        BLOB
     };
 
     template <typename T>
@@ -48,11 +49,19 @@ namespace io_utils::impl {
             if (value < type_min_value || value > type_max_value)
                 throw std::runtime_error("The stored value is outside the bounds of queried integer type");
             return static_cast<underlying_type>(value);
-        } else if constexpr (std::same_as<underlying_type, std::string>) {
+        } else if constexpr (data_type == utils::data_type::BOOL) {
+            const auto value = deserialize<std::int64_t>(stmt, counter);
+            return static_cast<bool>(value);
+        } else if constexpr (data_type == utils::data_type::CHAR) {
+            if (auto str = deserialize<std::string>(stmt, counter); str.size() != 1)
+                throw std::runtime_error(std::format("Expected to parse the following value as char at column {}: {}", counter, str));
+            else
+                return str[0];
+        } else if constexpr (data_type == utils::data_type::STRING) {
             if (const unsigned char* textPtr = sqlite3_column_text(stmt, counter); textPtr)
                 return std::string(reinterpret_cast<const char*>(textPtr));
             return std::string("");
-        } else if constexpr (std::is_enum_v<underlying_type>) {
+        } else if constexpr (data_type == utils::data_type::ENUM) {
             return utils::get_enum<underlying_type>(deserialize<std::string>(stmt, counter));
         } else if constexpr (data_type == utils::data_type::DOUBLE) {
             const double value = sqlite3_column_double(stmt, counter);
@@ -203,6 +212,160 @@ namespace io_utils::impl {
             sqlite3_free(errMsg);
             return error;
         }
+        return std::nullopt;
+    }
+
+    constexpr auto parse_create_table(std::string_view sql) {
+        struct sqlite_col_info {
+            sqlite_data_type data_type;
+            bool is_null;
+            std::string_view col_name;
+            std::vector<std::string_view> valid_values; // For enum or constraints
+            bool is_pk;
+        };
+
+        constexpr auto split_columns = [](std::string_view body) {
+            std::vector<std::string_view> cols;
+            size_t start = 0;
+            int paren = 0;
+
+            for (size_t i = 0; i < body.size(); ++i) {
+                if (body[i] == '(') paren++;
+                else if (body[i] == ')') paren--;
+                else if (body[i] == ',' && paren == 0) {
+                    cols.emplace_back(body.substr(start, i - start));
+                    start = i + 1;
+                }
+            }
+
+            cols.emplace_back(body.substr(start));
+            return cols;
+        };
+
+        constexpr auto parse_enum_values = [](std::string_view s) {
+            std::vector<std::string_view> vals;
+            auto open = s.find('(');
+            auto close = s.rfind(')');
+            if (open == std::string_view::npos || close == std::string_view::npos)
+                return vals;
+
+            const auto inner = s.substr(open + 1, close - open - 1);
+            size_t start = 0;
+
+            for (size_t i = 0; i <= inner.size(); ++i) {
+                if (i == inner.size() || inner[i] == ',') {
+                    auto val = inner.substr(start, i - start);
+                    while (!val.empty() && std::isspace(val.front())) val.remove_prefix(1);
+                    while (!val.empty() && std::isspace(val.back())) val.remove_suffix(1);
+                    if (!val.empty() && val.front() == '\'') val.remove_prefix(1);
+                    if (!val.empty() && val.back() == '\'') val.remove_suffix(1);
+                    vals.push_back(val);
+                    start = i + 1;
+                }
+            }
+            return vals;
+        };
+
+        std::vector<sqlite_col_info> result;
+
+        const auto start = sql.find('(');
+        const auto end = sql.rfind(')');
+        if (start == std::string_view::npos || end == std::string_view::npos)
+            return result;
+
+        for (auto col_def : split_columns(sql.substr(start + 1, end - start - 1))) {
+            {
+                auto local_copy = std::string(col_def);
+                utils::trim(local_copy);
+                if (local_copy.starts_with("PRIMARY KEY")) {
+                    const auto _start = local_copy.find('(');
+                    const auto _end = local_copy.rfind(')');
+                    for (const auto name: utils::split_views(local_copy.substr(_start + 1, _end - _start - 1), ", ")) {
+                        for (auto& existing_entry: result)
+                            if (existing_entry.col_name == name)
+                                existing_entry.is_pk = true;
+                    }
+                    break;
+                }
+            }
+
+            std::string def(col_def);
+            std::string upper = def;
+            std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+
+            // skip table constraints
+            if (upper.find("PRIMARY KEY") == 0 ||
+                upper.find("FOREIGN KEY") == 0)
+                continue;
+
+            std::istringstream iss(def);
+            std::string name, type;
+            iss >> name >> type;
+
+            sqlite_col_info col;
+            col.col_name = col_def.substr(col_def.find(name), name.size());
+            col.data_type = utils::get_enum<sqlite_data_type>(type);
+
+            if (upper.find("NOT NULL") != std::string::npos)
+                col.is_null = false;
+            else
+                col.is_null = true;
+
+            if (upper.find("PRIMARY KEY") != std::string::npos)
+                col.is_pk = true;
+            else
+                col.is_pk = false;
+
+            // CHECK (... IN (...))
+            if (auto check_pos = upper.find("CHECK"); check_pos != std::string::npos) {
+                auto values = col_def.substr(check_pos + 6);
+                values = values.substr(0, values.size() - 1);
+                col.valid_values = parse_enum_values(values);
+            }
+
+            // ENUM(...)
+            if (auto enum_pos = upper.find("ENUM"); enum_pos != std::string::npos)
+                col.valid_values = parse_enum_values(col_def.substr(enum_pos));
+
+            result.push_back(col);
+        }
+
+        return result;
+    }
+
+    constexpr std::optional<std::string> is_table_valid(std::string_view sql, std::string_view create_table) {
+        auto cols_info = parse_create_table(create_table);
+        const auto parsed = parse_create_table(sql);
+        if (parsed.size() != cols_info.size())
+            return std::format("Expected the number of columns to be: {}, but SQLite table have {} columns", cols_info.size(), parsed.size());
+        for (const auto& entry: parsed) {
+            const auto it = std::find_if(cols_info.begin(), cols_info.end(), [&](const auto& info) {
+                return info.col_name == entry.col_name;
+            });
+            if (it == cols_info.end())
+                return std::format("Could not find the column name in the user provided struct: {}", entry.col_name);
+            const auto& col_info = *it;
+
+            if (col_info.data_type != entry.data_type)
+                return std::format("{}: Mismatch in data types of SQLite database ({}) and C++ struct ({})", entry.col_name, utils::get_enum_name(entry.data_type), utils::get_enum_name(col_info.data_type));
+
+            if (col_info.is_null != entry.is_null)
+                return std::format("{}: Mismatch in nullability of SQLite database ({}) and C++ struct ({})", entry.col_name, entry.is_null, col_info.is_null);
+
+            std::set<std::string_view> valid_from_sql, valid_from_cpp;
+            valid_from_sql.insert_range(std::ranges::subrange(entry.valid_values.begin(), entry.valid_values.end()));
+            valid_from_cpp.insert_range(std::ranges::subrange(col_info.valid_values.begin(), col_info.valid_values.end()));
+            if (valid_from_sql.size() != valid_from_cpp.size())
+                return std::format("{}: Mismatch in valid values of SQLite database ({}) and C++ struct ({})", entry.col_name, entry.valid_values, col_info.valid_values);
+            for (auto& x: valid_from_sql)
+                valid_from_cpp.erase(x);
+            if (!valid_from_cpp.empty())
+                return std::format("{}: Mismatch in valid values of SQLite database ({}) and C++ struct ({})", entry.col_name, entry.valid_values, col_info.valid_values);
+
+            if (col_info.is_pk != entry.is_pk)
+                return std::format("{}: Mismatch in Primary Key values of SQLite database ({}) and C++ struct ({})", entry.col_name, entry.is_pk, col_info.is_pk);
+        }
+
         return std::nullopt;
     }
 }
@@ -578,6 +741,7 @@ namespace io_utils::impl {
         const auto res = std::string("INSERT INTO "s + table_name);
         return res + remaining;
     }
+
     template <is_db_table_node T>
     constexpr std::string get_upsert_statement(std::string_view table_name) {
         using namespace std::string_literals;
@@ -646,6 +810,12 @@ namespace io_utils {
         explicit sqlite_store(const std::filesystem::path& db_path, std::string _table_name) : table_name(std::move(_table_name)) {
             SPDLOG_INFO("Opening the SQLite Database table '{}' at: {}", table_name, db_path.c_str());
             using namespace std::string_literals;
+            const auto create_table_command = impl::get_create_table_if_exists_command<T>(this->table_name);
+
+            struct [[=db_table{}]] sql_ret {
+                [[=db_key{}]]
+                std::string sql{};
+            };
 
             if (!impl::is_valid_table_name(table_name))
                 throw std::invalid_argument("Table name is not a valid sqlite table name: "s + table_name);
@@ -653,12 +823,19 @@ namespace io_utils {
             if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK)
                 throw std::runtime_error("Cannot open database: "s + sqlite3_errmsg(db));
 
-            if (const auto res = impl::fast_execute(db, impl::get_create_table_if_exists_command<T>(this->table_name).c_str()); res.has_value())
+            for (
+                auto statement = impl::statement(db, std::string("SELECT sql FROM sqlite_schema WHERE name='") + table_name + "'"s);
+                auto [sql]: statement.execute<sql_ret>()
+            )
+                if (auto res = impl::is_table_valid(sql, create_table_command); res.has_value())
+                    throw std::runtime_error(*res);
+
+            if (const auto res = impl::fast_execute(db, create_table_command.c_str()); res.has_value())
                 throw std::runtime_error(*res);
         }
 
         sqlite_store(sqlite_store&) = delete;
-        sqlite_store(sqlite_store&& other) noexcept : table_name(other.table_name) {
+        sqlite_store(sqlite_store&& other) noexcept : table_name(std::exchange(other.table_name, "")) {
             this->db = other.db;
             other.db = nullptr;
         }

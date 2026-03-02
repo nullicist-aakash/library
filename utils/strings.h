@@ -24,7 +24,7 @@ namespace utils {
     template <typename T>
     concept is_fixed_string = std::meta::template_of(^^T) == ^^fixed_string;
 
-    inline void replace_all(std::string& str, const std::string& from, const std::string& to) {
+    constexpr inline void replace_all(std::string& str, const std::string& from, const std::string& to) {
         if (from.empty()) return;
 
         size_t start_pos = 0;
@@ -35,8 +35,7 @@ namespace utils {
         }
     }
 
-    inline std::vector<std::string> split(const std::string& str,
-                           const std::string& delimiter)
+    constexpr inline std::vector<std::string> split(const std::string& str, const std::string& delimiter)
     {
         std::vector<std::string> tokens;
         if (delimiter.empty()) return tokens;
@@ -54,7 +53,7 @@ namespace utils {
         return tokens;
     }
 
-    inline std::string join(const std::vector<std::string>& parts,
+    constexpr inline std::string join(const std::vector<std::string>& parts,
                  const std::string& delimiter)
     {
         if (parts.empty()) return "";
@@ -79,7 +78,7 @@ namespace utils {
         return result;
     }
 
-    inline std::vector<std::string_view> split_views(const std::string& s, std::string_view delim)
+    constexpr inline std::vector<std::string_view> split_views(std::string_view s, std::string_view delim)
     {
         std::vector<std::string_view> result;
 
@@ -96,19 +95,23 @@ namespace utils {
         return result;
     }
 
-    inline void ltrim(std::string &s) {
+    constexpr bool isspace(unsigned char c) {
+        return c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' || c == ' ';
+    }
+
+    constexpr void ltrim(std::string &s) {
         s.erase(s.begin(), std::find_if(s.begin(), s.end(), [](unsigned char ch) {
-            return !std::isspace(ch);
+            return !isspace(ch);
         }));
     }
 
-    inline void rtrim(std::string &s) {
+    constexpr void rtrim(std::string &s) {
         s.erase(std::find_if(s.rbegin(), s.rend(), [](unsigned char ch) {
-            return !std::isspace(ch);
+            return !isspace(ch);
         }).base(), s.end());
     }
 
-    inline void trim(std::string &s) {
+    constexpr void trim(std::string &s) {
         ltrim(s);
         rtrim(s);
     }
