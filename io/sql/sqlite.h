@@ -142,6 +142,16 @@ namespace io_utils::impl {
             res[I] = arr[I];
         return res;
     }
+
+    static std::optional<std::string> fast_execute(sqlite3* db, std::string_view command) {
+        char* errMsg = nullptr;
+        if (const auto rc = sqlite3_exec(db, command.data(), nullptr, nullptr, &errMsg); rc != SQLITE_OK) {
+            auto error = std::string(errMsg);
+            sqlite3_free(errMsg);
+            return error;
+        }
+        return std::nullopt;
+    }
 }
 
 namespace io_utils {
@@ -182,10 +192,10 @@ namespace io_utils::impl {
 
     class statement {
         sqlite3_stmt* stmt = nullptr;
-        sqlite3* db = nullptr;
+        friend class bulk_statement;
 
     public:
-        explicit statement(sqlite3* db_, std::string_view command, const auto&... binds) : db{db_} {
+        explicit statement(sqlite3* db, std::string_view command, const auto&... binds) {
             using namespace std::string_literals;
 
             if (auto rc = sqlite3_prepare_v2(db, command.data(), -1, &stmt, nullptr); rc != SQLITE_OK)
@@ -201,12 +211,10 @@ namespace io_utils::impl {
         constexpr statement(statement&) = delete;
         constexpr statement(statement&& other) noexcept {
             this->stmt = std::exchange(other.stmt, nullptr);
-            this->db = std::exchange(other.db, nullptr);
         }
-        constexpr statement& operator=(const statement& other) = delete;
+        constexpr statement& operator=(const statement&) = delete;
         constexpr statement& operator=(statement&& other) noexcept {
             this->stmt = std::exchange(other.stmt, nullptr);
-            this->db = std::exchange(other.db, nullptr);
             return *this;
         }
 
@@ -230,13 +238,82 @@ namespace io_utils::impl {
 
         void execute() {
             if (const auto rc = sqlite3_step(stmt); rc != SQLITE_DONE)
-                throw std::runtime_error(std::string("Execution failed: ") + sqlite3_errmsg(db));
+                throw std::runtime_error(std::string("Execution failed: ") + sqlite3_errmsg(sqlite3_db_handle(stmt)));
         }
 
         constexpr ~statement() {
             if (stmt != nullptr)
                 sqlite3_finalize(stmt);
             stmt = nullptr;
+        }
+    };
+
+    class bulk_statement {
+        sqlite3* db = nullptr;
+        enum class current_state {
+            NOT_ACTIVE,
+            ERROR,
+            OK
+        };
+        current_state state = current_state::NOT_ACTIVE;
+    public:
+        explicit bulk_statement(sqlite3* db_) : db{db_} {
+            if (const auto res = fast_execute(db, "BEGIN TRANSACTION;"); res.has_value())
+                throw std::runtime_error(std::move(*res));
+            state = current_state::OK;
+        }
+
+        constexpr bulk_statement(bulk_statement&) = delete;
+        constexpr bulk_statement(bulk_statement&& other) noexcept {
+            this->db = std::exchange(other.db, nullptr);
+            this->state = std::exchange(other.state, current_state::NOT_ACTIVE);
+        }
+        constexpr bulk_statement& operator=(const bulk_statement&) = delete;
+        constexpr bulk_statement& operator=(bulk_statement&& other) noexcept {
+            this->db = std::exchange(other.db, nullptr);
+            this->state = std::exchange(other.state, current_state::NOT_ACTIVE);
+            return *this;
+        }
+
+        std::optional<std::string> execute(std::string_view command, const auto&... binds) noexcept {
+            try {
+                auto stmt = statement(db, command, binds...);
+                stmt.execute();
+            } catch (const std::runtime_error& e) {
+                state = current_state::ERROR;
+                return std::string(e.what());
+            }
+            return std::nullopt;
+        }
+
+        std::optional<std::string> finalize() noexcept {
+            if (state == current_state::NOT_ACTIVE)
+                return std::nullopt;
+            if (state == current_state::ERROR) {
+                std::ignore = fast_execute(db, "ROLLBACK;");
+                state = current_state::NOT_ACTIVE;
+                return std::nullopt;
+            }
+
+            if (auto err_str = fast_execute(db, "COMMIT;"); err_str.has_value()) {
+                state = current_state::ERROR;
+                return err_str;
+            }
+
+            state = current_state::NOT_ACTIVE;
+            return std::nullopt;
+        }
+
+        ~bulk_statement() {
+            if (state == current_state::OK)
+                std::ignore = finalize();
+
+            if (state == current_state::ERROR) {
+                // if rollback failed, close db
+                if (finalize().has_value())
+                    sqlite3_close(db);
+            }
+            db = nullptr;
         }
     };
 
@@ -524,8 +601,8 @@ namespace io_utils {
             if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK)
                 throw std::runtime_error("Cannot open database: "s + sqlite3_errmsg(db));
 
-            if (char* errMsg = nullptr; sqlite3_exec(db, impl::get_create_table_if_exists_command<T>(this->table_name).c_str(), nullptr, nullptr, &errMsg) != SQLITE_OK)
-                throw std::runtime_error(errMsg);
+            if (const auto res = impl::fast_execute(db, impl::get_create_table_if_exists_command<T>(this->table_name).c_str()); res.has_value())
+                throw std::runtime_error(*res);
         }
 
         sqlite_store(sqlite_store&) = delete;
@@ -574,6 +651,17 @@ namespace io_utils {
 
         bool contains(const T& val) const {
             return at(val).has_value();
+        }
+
+        template <std::ranges::input_range R> requires std::convertible_to<std::ranges::range_reference_t<R>, T>
+        void insert(R&& range) {
+            impl::bulk_statement bulk(db);
+            for (const T& value : range) {
+                const auto& [...members] = impl::get_cols<impl::db_col_type::ALL, T>(value);
+                bulk.execute(impl::get_insert_statement<T>(table_name), members...);
+            }
+            if (auto res = bulk.finalize(); res.has_value())
+                throw std::runtime_error(std::move(res.value()));
         }
 
         void insert(const T& val) {
