@@ -3,8 +3,33 @@
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;
 using namespace utils;
+using namespace utils::impl;
 
 namespace {
+
+    static_assert(get_data_type<std::uint8_t>() == data_type::INT);
+    static_assert(get_data_type<std::int8_t>() == data_type::INT);
+    static_assert(get_data_type<std::uint16_t>() == data_type::INT);
+    static_assert(get_data_type<std::int16_t>() == data_type::INT);
+    static_assert(get_data_type<std::uint32_t>() == data_type::INT);
+    static_assert(get_data_type<std::int32_t>() == data_type::INT);
+    static_assert(get_data_type<std::uint64_t>() == data_type::INT);
+    static_assert(get_data_type<std::int64_t>() == data_type::INT);
+    static_assert(get_data_type<float>() == data_type::DOUBLE);
+    static_assert(get_data_type<double>() == data_type::DOUBLE);
+    static_assert(get_data_type<std::string>() == data_type::STRING);
+    static_assert(get_data_type<std::string_view>() == data_type::STRING);
+    static_assert(get_data_type<char*>() == data_type::STRING);
+    static_assert(get_data_type<std::optional<double>>() == data_type::DOUBLE);
+    static_assert(get_data_type<std::unique_ptr<double>>() == data_type::DOUBLE);
+    static_assert(get_data_type<std::shared_ptr<double>, false>() == std::nullopt);
+    static_assert(get_data_type<std::chrono::hh_mm_ss<std::chrono::seconds>>() == data_type::TIME);
+    static_assert(get_data_type<std::chrono::hh_mm_ss<std::chrono::hours>>() == data_type::TIME);
+    static_assert(get_data_type<std::chrono::hh_mm_ss<std::chrono::minutes>>() == data_type::TIME);
+    static_assert(get_data_type<std::chrono::year_month_day>() == data_type::DATE);
+    static_assert(get_data_type<std::chrono::time_point<std::chrono::system_clock>>() == data_type::DATETIME);
+    static_assert(get_data_type<std::chrono::time_point<std::chrono::steady_clock>>() == data_type::DATETIME);
+
     enum class Gender {
         Male,
         Female,
@@ -37,7 +62,7 @@ namespace {
             ABCD{5, Gender::Female},
             ABCD{6, Gender::Hizda}
         };
-        auto expression  = ABCDColumn<"gender">() == value("Male");
+        auto expression  = ABCDColumn<"gender">() == value(Gender::Male);
         auto predicate = expr_predicate{expression};
         std::vector<int> output;
         for (auto &x: values)

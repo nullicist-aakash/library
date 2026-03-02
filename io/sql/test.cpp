@@ -36,29 +36,6 @@ namespace {
         std::unique_ptr<int> up{};
     };
 
-    static_assert(get_db_data_type<std::uint8_t>() == db_data_type::INTEGER);
-    static_assert(get_db_data_type<std::int8_t>() == db_data_type::INTEGER);
-    static_assert(get_db_data_type<std::uint16_t>() == db_data_type::INTEGER);
-    static_assert(get_db_data_type<std::int16_t>() == db_data_type::INTEGER);
-    static_assert(get_db_data_type<std::uint32_t>() == db_data_type::INTEGER);
-    static_assert(get_db_data_type<std::int32_t>() == db_data_type::INTEGER);
-    static_assert(get_db_data_type<std::uint64_t>() == db_data_type::INTEGER);
-    static_assert(get_db_data_type<std::int64_t>() == db_data_type::INTEGER);
-    static_assert(get_db_data_type<float>() == db_data_type::FLOAT);
-    static_assert(get_db_data_type<double>() == db_data_type::FLOAT);
-    static_assert(get_db_data_type<std::string>() == db_data_type::TEXT);
-    static_assert(get_db_data_type<std::string_view>() == db_data_type::TEXT);
-    static_assert(get_db_data_type<char*>() == db_data_type::TEXT);
-    static_assert(get_db_data_type<std::optional<double>>() == db_data_type::FLOAT);
-    static_assert(get_db_data_type<std::unique_ptr<double>>() == db_data_type::FLOAT);
-    static_assert(get_db_data_type<std::shared_ptr<double>, false>() == std::nullopt);
-    static_assert(get_db_data_type<std::chrono::hh_mm_ss<std::chrono::seconds>>() == db_data_type::TIME);
-    static_assert(get_db_data_type<std::chrono::hh_mm_ss<std::chrono::hours>>() == db_data_type::TIME);
-    static_assert(get_db_data_type<std::chrono::hh_mm_ss<std::chrono::minutes>>() == db_data_type::TIME);
-    static_assert(get_db_data_type<std::chrono::year_month_day>() == db_data_type::DATE);
-    static_assert(get_db_data_type<std::chrono::time_point<std::chrono::system_clock>>() == db_data_type::DATETIME);
-    static_assert(get_db_data_type<std::chrono::time_point<std::chrono::steady_clock>>() == db_data_type::DATETIME);
-
     static_assert(!is_db_table_node<non_db_table>);
     static_assert(!is_db_table_node<potential_db_table>);
     static_assert(is_db_table_node<valid_db_table>);
@@ -66,14 +43,6 @@ namespace {
     static_assert(get_col_info<db_col_type::ALL, valid_db_table>().size() == 3);
     static_assert(get_col_info<db_col_type::KEY, valid_db_table>().size() == 1);
     static_assert(get_col_info<db_col_type::NON_KEY, valid_db_table>().size() == 2);
-
-    static_assert(serialize(1) == 1);
-    static_assert(serialize(ENUM::VAL1) == "VAL1");
-    static_assert(serialize(std::chrono::hh_mm_ss<std::chrono::seconds>()).to_duration() == std::chrono::hh_mm_ss<std::chrono::seconds>().to_duration());
-    static_assert(serialize(std::chrono::hh_mm_ss(1h + 5s)).to_duration() == std::chrono::hh_mm_ss(1h + 5s).to_duration());
-    static_assert(serialize(std::chrono::hh_mm_ss(18h + 12min + 5s)).to_duration() == std::chrono::hh_mm_ss(18h + 12min + 5s).to_duration());
-    static_assert(serialize(2011y / 1 / 1) == 2011y / 1 / 1);
-    static_assert(serialize(std::chrono::time_point<std::chrono::steady_clock>(101s)) == std::chrono::time_point<std::chrono::steady_clock>(101s));
 }
 
 namespace {

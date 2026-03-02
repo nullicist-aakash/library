@@ -42,17 +42,8 @@ namespace io_utils::impl {
         ALL
     };
 
-    enum class db_data_type {
-        INTEGER,
-        FLOAT,
-        TEXT,
-        DATE,
-        TIME,
-        DATETIME
-    };
-
     struct db_col_info {
-        db_data_type data_type;
+        utils::data_type data_type;
         bool is_null;
         std::string_view col_name;
         std::vector<std::string_view> valid_values; // For enum or constraints
@@ -99,33 +90,6 @@ namespace io_utils::impl {
         return types;
     }
 
-    template <typename T, bool assert_on_error = true>
-    consteval auto get_db_data_type() -> std::conditional_t<assert_on_error, db_data_type, std::optional<db_data_type>> {
-        if constexpr (std::is_integral_v<T>)
-            return db_data_type::INTEGER;
-        else if constexpr (std::convertible_to<T, std::string_view> || std::is_enum_v<T>)
-            return db_data_type::TEXT;
-        else if constexpr (std::floating_point<T>)
-            return db_data_type::FLOAT;
-        else if constexpr (utils::is_optional_v<T>)
-            return get_db_data_type<typename T::value_type>();
-        else if constexpr (utils::is_unique_ptr_v<T>)
-            return get_db_data_type<typename T::element_type>();
-        else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::chrono::hh_mm_ss)
-            return db_data_type::TIME;
-        else if constexpr (std::same_as<T, std::chrono::year_month_day>)
-            return db_data_type::DATE;
-        else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::chrono::time_point)
-            return db_data_type::DATETIME;
-        else if constexpr (assert_on_error) {
-            constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
-            static_assert(false, error);
-            std::unreachable();
-        } else {
-            return std::nullopt;
-        }
-    }
-
     template <typename T>
     concept is_type_marked_with_db_table = [] {
         return std::ranges::any_of(get_member_attributes(^^T), [](const auto& x) {
@@ -138,7 +102,7 @@ namespace io_utils::impl {
         static constexpr auto members = std::define_static_array(get_cols<db_col_type::ALL, T>());
         template for (constexpr auto I: utils::get_range_array<members.size()>()) {
             using mem_type = std::remove_cvref_t<decltype(std::declval<T>().[: members[I] :])>;
-            if (get_db_data_type<mem_type, false>() == std::nullopt) {
+            if (utils::impl::get_data_type<mem_type, false>() == std::nullopt) {
                 if constexpr (assert_on_error)
                     static_assert(false, "Key can't be nullable!");
                 return false;
@@ -163,7 +127,7 @@ namespace io_utils::impl {
         template for (constexpr auto I: utils::get_range_array<members.size()>()) {
             using mem_type = std::remove_cvref_t<decltype(std::declval<T>().[: members[I] :])>;
             values[I] = db_col_info {
-                .data_type = get_db_data_type<mem_type>(),
+                .data_type = utils::impl::get_data_type<mem_type>(),
                 .is_null = utils::is_nullable_v<mem_type>,
                 .col_name = std::meta::identifier_of(members[I]),
                 .valid_values = {},
@@ -183,22 +147,6 @@ namespace io_utils::impl {
         static constexpr auto members = std::define_static_array(get_cols<col_type, T>());
         static constexpr auto [...Is] = utils::get_range_array<members.size()>();
         return std::make_tuple(val.[: members[Is] :]...);
-    }
-
-    template <typename T> requires (!utils::is_nullable_v<T>)
-    constexpr auto serialize(const T& obj) {
-        constexpr static auto col_type = get_db_data_type<T>();
-        if constexpr (col_type == db_data_type::INTEGER || col_type == db_data_type::FLOAT || col_type == db_data_type::DATE || col_type == db_data_type::TIME || col_type == db_data_type::DATETIME)
-            return obj;
-        else if constexpr (col_type == db_data_type::TEXT && std::convertible_to<T, std::string_view>)
-            return std::string(std::string_view(obj));
-        else if constexpr (col_type == db_data_type::TEXT && std::is_enum_v<T>)
-            return utils::get_enum_name(obj);
-        else {
-            constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
-            static_assert(false, error);
-            std::unreachable();
-        }
     }
 
     template <is_db_table_node T>
