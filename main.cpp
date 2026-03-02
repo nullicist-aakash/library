@@ -32,8 +32,10 @@ using Column = utils::property<Person, str>;
 using namespace utils;
 
 int main() {
-    auto sqlite = io_utils::sqlite_cache<Person>("/root/CLionProjects/library/storage/sola.sqlite", "person_table");
+    auto sqlite = io_utils::sqlite_store<Person>("/root/CLionProjects/library/storage/sola.sqlite", "person_table");
+    sqlite.clear();
+    sqlite.insert(read_csv<Person>("/root/CLionProjects/library/storage/people-500000.csv"));
 
-    for (auto p: sqlite)
-        std::println("{}", p);
+    for (const auto& val: sqlite.read())
+        std::println("{}", val);
 }
