@@ -12,6 +12,7 @@
 #include <cstring>
 #include <numeric>
 #include <fmt/format.h>
+#include <spdlog/spdlog.h>
 
 namespace io_utils::impl {
     template<std::size_t N>
@@ -52,12 +53,20 @@ namespace io_utils {
 
         explicit mmaped_vector(const std::filesystem::path& path)
         {
+            SPDLOG_INFO("Opening the mmap vector on {} for type {}.", path.c_str(), std::meta::identifier_of(^^T));
+            SPDLOG_DEBUG("Header size: {} bytes.", sizeof(header));
+            SPDLOG_DEBUG("{} size: {} bytes.", std::meta::identifier_of(^^T), sizeof(T));
+
+            const auto my_page_size_bytes = get_my_page_size_bytes();
+            SPDLOG_DEBUG("Page size considered for our usage: {} bytes.", my_page_size_bytes);
+
             fd = [&] {
                 const auto _fd = ::open(path.c_str(), O_RDWR | O_CREAT, 0644);
                 if (_fd < 0)
                     throw std::system_error(errno, std::generic_category(), "open");
                 return _fd;
             }();
+            SPDLOG_DEBUG("Opened the fd: {}.", fd);
 
             const std::size_t file_size_bytes = [&] {
                 struct stat st{};
@@ -65,8 +74,7 @@ namespace io_utils {
 
                 return static_cast<std::size_t>(st.st_size);
             }();
-
-            const auto my_page_size_bytes = get_my_page_size_bytes();
+            SPDLOG_DEBUG("File size: {} bytes.", file_size_bytes);
 
             if (file_size_bytes % my_page_size_bytes != 0)
                 throw std::runtime_error("File size must be multiple of type size and page size!");
@@ -84,6 +92,8 @@ namespace io_utils {
             data = static_cast<std::byte*>(ptr);
             if (file_size_bytes == 0)
                 get_header().n_items = zero_offset_in_elems;
+
+            SPDLOG_DEBUG("Number of items already stored on the disk (excluding header) : {}.", size());
         }
 
         mmaped_vector(const mmaped_vector&) = delete;

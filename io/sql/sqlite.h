@@ -6,6 +6,8 @@
 #include <ranges>
 #include <filesystem>
 #include <generator>
+#include <spdlog/spdlog.h>
+#include <fmt/ranges.h>
 
 namespace io_utils::impl {
     template <typename T>
@@ -144,6 +146,7 @@ namespace io_utils::impl {
     }
 
     static std::optional<std::string> fast_execute(sqlite3* db, std::string_view command) {
+        SPDLOG_DEBUG("Running the following query on SQLite database: '{}'", command);
         char* errMsg = nullptr;
         if (const auto rc = sqlite3_exec(db, command.data(), nullptr, nullptr, &errMsg); rc != SQLITE_OK) {
             auto error = std::string(errMsg);
@@ -196,6 +199,9 @@ namespace io_utils::impl {
 
     public:
         explicit statement(sqlite3* db, std::string_view command, const auto&... binds) {
+            SPDLOG_DEBUG("Preparing the following query on SQLite database: '{}'", command);
+            if constexpr (sizeof...(binds) > 0)
+                SPDLOG_DEBUG("Query Params: '{}'", fmt::join(std::forward_as_tuple(binds...), "', '"));
             using namespace std::string_literals;
 
             if (auto rc = sqlite3_prepare_v2(db, command.data(), -1, &stmt, nullptr); rc != SQLITE_OK)
@@ -220,6 +226,7 @@ namespace io_utils::impl {
 
         template <is_db_table_node T>
         std::generator<T> execute() {
+            SPDLOG_DEBUG("Running the query");
             T val{};
             while (true) {
                 if (const auto result = sqlite3_step(stmt); result == SQLITE_ROW) {
@@ -258,6 +265,7 @@ namespace io_utils::impl {
         current_state state = current_state::NOT_ACTIVE;
     public:
         explicit bulk_statement(sqlite3* db_) : db{db_} {
+            SPDLOG_DEBUG("Preparing the BULK query on sqlite database");
             if (const auto res = fast_execute(db, "BEGIN TRANSACTION;"); res.has_value())
                 throw std::runtime_error(std::move(*res));
             state = current_state::OK;
@@ -290,11 +298,13 @@ namespace io_utils::impl {
             if (state == current_state::NOT_ACTIVE)
                 return std::nullopt;
             if (state == current_state::ERROR) {
+                SPDLOG_DEBUG("Rolling back BULK query on sqlite database");
                 std::ignore = fast_execute(db, "ROLLBACK;");
                 state = current_state::NOT_ACTIVE;
                 return std::nullopt;
             }
 
+            SPDLOG_DEBUG("Commiting BULK query on sqlite database");
             if (auto err_str = fast_execute(db, "COMMIT;"); err_str.has_value()) {
                 state = current_state::ERROR;
                 return err_str;
@@ -310,8 +320,10 @@ namespace io_utils::impl {
 
             if (state == current_state::ERROR) {
                 // if rollback failed, close db
-                if (finalize().has_value())
+                if (finalize().has_value()) {
+                    SPDLOG_ERROR("Rolling back failed! Closing the database connection to avoid further damage");
                     sqlite3_close(db);
+                }
             }
             db = nullptr;
         }
@@ -593,6 +605,7 @@ namespace io_utils {
 
     public:
         explicit sqlite_store(const std::filesystem::path& db_path, std::string _table_name) : table_name(std::move(_table_name)) {
+            SPDLOG_INFO("Opening the SQLite Database table '{}' at: {}", table_name, db_path.c_str());
             using namespace std::string_literals;
 
             if (!impl::is_valid_table_name(table_name))
