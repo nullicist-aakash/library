@@ -17,6 +17,7 @@ namespace utils {
         INT,
         DOUBLE,
         STRING,
+        ENUM,
         DATE,
         TIME,
         DATETIME
@@ -47,8 +48,12 @@ namespace utils {
     namespace impl {
         template <typename T, bool assert_on_fail = true>
         consteval auto get_data_type() -> std::conditional_t<assert_on_fail, data_type, std::optional<data_type>> {
-            if constexpr (std::same_as<T, std::nullptr_t>)
+            if constexpr (std::same_as<T, std::nullptr_t> || std::same_as<T, std::nullopt_t>)
                 return data_type::NULL_VALUE;
+            else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::optional)
+                return get_data_type<typename T::value_type, assert_on_fail>();
+            else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::unique_ptr)
+                return get_data_type<typename T::element_type, assert_on_fail>();
             else if constexpr (std::same_as<T, bool>)
                 return data_type::BOOL;
             else if constexpr (std::same_as<T, char>)
@@ -57,8 +62,10 @@ namespace utils {
                 return data_type::INT;
             else if constexpr (std::floating_point<T>)
                 return data_type::DOUBLE;
-            else if constexpr (std::is_enum_v<T> || std::convertible_to<T, std::string_view>)
+            else if constexpr (std::convertible_to<T, std::string_view>)
                 return data_type::STRING;
+            else if constexpr (std::is_enum_v<T>)
+                return data_type::ENUM;
             else if constexpr (std::meta::has_template_arguments(^^T) && std::meta::template_of(^^T) == ^^std::chrono::hh_mm_ss)
                 return data_type::TIME;
             else if constexpr (std::same_as<T, std::chrono::year_month_day>)
@@ -126,6 +133,8 @@ namespace utils {
                     return std::nullopt;
                 if constexpr (ltype == data_type::BOOL || rtype == data_type::BOOL)
                     return std::nullopt;
+                if constexpr (ltype == data_type::ENUM || rtype == data_type::ENUM)
+                    return std::nullopt;
                 if constexpr (ltype == rtype)
                     return data_type::BOOL;
                 if constexpr (is_lhs_number && is_rhs_number)
@@ -162,11 +171,11 @@ namespace utils {
     template <typename T>
     struct value : expr<value<T>> {
         constexpr static auto node_data_type = impl::get_data_type<T>();
+        constexpr static bool is_nullable = utils::is_nullable_v<T>;
 
-        std::conditional_t<std::is_enum_v<T>, std::string, T> value_;
+        T value_;
 
         constexpr explicit value(T v) : value_(std::move(v)) {}
-        constexpr explicit value(T v) requires std::is_enum_v<T> : value_(to_string(v)) {}
     };
 
     template <std::size_t N>

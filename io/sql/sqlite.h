@@ -11,6 +11,12 @@
 #include <spdlog/spdlog.h>
 
 namespace io_utils::impl {
+    enum class sqlite_data_type {
+        INTEGER,
+        REAL,
+        TEXT
+    };
+
     template <typename T>
     constexpr T deserialize(sqlite3_stmt* stmt, int counter) {
         static constexpr auto is_type_nullable = utils::is_nullable_v<T>;
@@ -30,7 +36,7 @@ namespace io_utils::impl {
             }
         }
 
-        if constexpr (static constexpr auto data_type = get_db_data_type<T>(); data_type == db_data_type::INTEGER) {
+        if constexpr (static constexpr auto data_type = utils::impl::get_data_type<T>(); data_type == utils::data_type::INT) {
             // SQLITE ONLY SUPPORTS VALUES UPTO 64-bit signed integers.
             if constexpr (std::same_as<std::uint64_t, underlying_type>)
                 static_assert(false, "uint64_t is not a supported column in sqlite. Consider using other types!");
@@ -48,7 +54,7 @@ namespace io_utils::impl {
             return std::string("");
         } else if constexpr (std::is_enum_v<underlying_type>) {
             return utils::get_enum<underlying_type>(deserialize<std::string>(stmt, counter));
-        } else if constexpr (data_type == db_data_type::FLOAT) {
+        } else if constexpr (data_type == utils::data_type::DOUBLE) {
             const double value = sqlite3_column_double(stmt, counter);
             if constexpr (std::same_as<float, underlying_type>) {
                 if (!utils::lossless_double_to_float(value))
@@ -56,19 +62,19 @@ namespace io_utils::impl {
                 return static_cast<float>(value);
             }
             return value;
-        } else if constexpr (data_type == db_data_type::DATE) {
+        } else if constexpr (data_type == utils::data_type::DATE) {
             const auto value = deserialize<std::int64_t>(stmt, counter);
             const auto year = static_cast<int>(value / 10000);
             const auto month = static_cast<int>((value / 100) % 100);
             const auto day = static_cast<int>(value % 100);
             return std::chrono::year{year} / month / day;
-        } else if constexpr (data_type == db_data_type::TIME) {
+        } else if constexpr (data_type == utils::data_type::TIME) {
             const auto value = deserialize<std::int64_t>(stmt, counter);
             const auto hour = static_cast<int>(value / 10000);
             const auto min = static_cast<int>((value / 100) % 100);
             const auto sec = static_cast<int>(value % 100);
             return std::chrono::hh_mm_ss(std::chrono::hours{hour} + std::chrono::minutes{min} + std::chrono::seconds{sec});
-        } else if constexpr (data_type == db_data_type::DATETIME) {
+        } else if constexpr (data_type == utils::data_type::DATETIME) {
             const auto value = deserialize<std::int64_t>(stmt, counter);
             return T(std::chrono::nanoseconds(value));
         } else {
@@ -83,16 +89,15 @@ namespace io_utils::impl {
         if constexpr (utils::is_nullable_v<T>) {
             if constexpr (utils::is_optional_v<T>) {
                 if (val == std::nullopt)
-                    sqlite3_bind_null(stmt, counter);
+                    serialize(stmt, std::nullopt, counter);
                 else
                     serialize(stmt, *val, counter);
-            }
-            else if constexpr (utils::is_unique_ptr_v<T>)
+            } else if constexpr (utils::is_unique_ptr_v<T>) {
                 if (val == nullptr)
-                    sqlite3_bind_null(stmt, counter);
+                    serialize(stmt, nullptr, counter);
                 else
                     serialize(stmt, *val, counter);
-            else if constexpr (std::same_as<T, std::nullopt_t> || std::same_as<T, std::nullptr_t>) {
+            } else if constexpr (std::same_as<T, std::nullopt_t> || std::same_as<T, std::nullptr_t>) {
                 sqlite3_bind_null(stmt, counter);
             } else {
                 constexpr std::string_view error = std::define_static_string("Dev error: Got a nullable type that is not yet covered: " + std::string(std::meta::display_string_of(^^T)));
@@ -100,26 +105,28 @@ namespace io_utils::impl {
                 std::unreachable();
             }
         } else {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-            const auto& repr = serialize(val);
-#pragma GCC diagnostic pop
-
-            if constexpr (constexpr auto data_type = get_db_data_type<T>(); data_type == db_data_type::INTEGER) {
+            if constexpr (constexpr auto data_type = utils::impl::get_data_type<T>(); data_type == utils::data_type::INT) {
                 if constexpr (std::same_as<std::uint64_t, T>)
                     static_assert(false, "uint64_t is not a supported column in sqlite. Consider using other types!");
-                sqlite3_bind_int64(stmt, counter, repr);
-            }
-            else if constexpr (data_type == db_data_type::FLOAT)
-                sqlite3_bind_double(stmt, counter, repr);
-            else if constexpr (data_type == db_data_type::TEXT)
-                sqlite3_bind_text(stmt, counter, repr.data(), -1, SQLITE_TRANSIENT);
-            else if constexpr (data_type == db_data_type::DATE)
-                serialize(stmt, static_cast<int>(repr.year()) * 10000 + static_cast<int>(static_cast<unsigned>(repr.month())) * 100 + static_cast<int>(static_cast<unsigned>(repr.day())), counter);
-            else if constexpr (data_type == db_data_type::TIME)
-                serialize(stmt, repr.hours().count() * 10000 + repr.minutes().count() * 100 + repr.seconds().count(), counter);
-            else if constexpr (data_type == db_data_type::DATETIME)
-                serialize(stmt, std::chrono::duration_cast<std::chrono::nanoseconds>(repr.time_since_epoch()).count(), counter);
+                sqlite3_bind_int64(stmt, counter, val);
+            } else if constexpr (data_type == utils::data_type::NULL_VALUE)
+                sqlite3_bind_null(stmt, counter);
+            else if constexpr (data_type == utils::data_type::BOOL)
+                sqlite3_bind_int64(stmt, counter, val ? 1 : 0);
+            else if constexpr (data_type == utils::data_type::CHAR)
+                sqlite3_bind_text(stmt, counter, std::format("'{}'", val).data(), -1, SQLITE_TRANSIENT);
+            else if constexpr (data_type == utils::data_type::DOUBLE)
+                sqlite3_bind_double(stmt, counter, val);
+            else if constexpr (data_type == utils::data_type::STRING)
+                sqlite3_bind_text(stmt, counter, val.data(), -1, SQLITE_TRANSIENT);
+            else if constexpr (data_type == utils::data_type::ENUM)
+                sqlite3_bind_text(stmt, counter, utils::get_enum_name(val).data(), -1, SQLITE_TRANSIENT);
+            else if constexpr (data_type == utils::data_type::DATE)
+                serialize(stmt, static_cast<int>(val.year()) * 10000 + static_cast<int>(static_cast<unsigned>(val.month())) * 100 + static_cast<int>(static_cast<unsigned>(val.day())), counter);
+            else if constexpr (data_type == utils::data_type::TIME)
+                serialize(stmt, val.hours().count() * 10000 + val.minutes().count() * 100 + val.seconds().count(), counter);
+            else if constexpr (data_type == utils::data_type::DATETIME)
+                serialize(stmt, std::chrono::duration_cast<std::chrono::nanoseconds>(val.time_since_epoch()).count(), counter);
             else {
                 constexpr std::string_view error = std::define_static_string("Type not supported: " + std::string(std::meta::display_string_of(^^T)));
                 static_assert(false, error);
@@ -167,16 +174,24 @@ namespace io_utils::impl {
         return res;
     }
 
-    static constexpr auto get_db_data_type_to_store(db_data_type dt) {
-        if (dt == db_data_type::FLOAT)
-            return db_data_type::FLOAT;
-        if (dt == db_data_type::INTEGER)
-            return db_data_type::INTEGER;
-        if (dt == db_data_type::TEXT)
-            return db_data_type::TEXT;
-        if (dt == db_data_type::DATE || dt == db_data_type::TIME || dt == db_data_type::DATETIME)
-            return db_data_type::INTEGER;
-        throw std::runtime_error("Got invalid db data type!");
+    static constexpr sqlite_data_type get_db_data_type_to_store(utils::data_type dt) {
+        switch (dt) {
+            case utils::data_type::NULL_VALUE:
+            case utils::data_type::BOOL:
+            case utils::data_type::INT:
+            case utils::data_type::DATE:
+            case utils::data_type::TIME:
+            case utils::data_type::DATETIME:
+                return sqlite_data_type::INTEGER;
+            case utils::data_type::DOUBLE:
+                return sqlite_data_type::REAL;
+            case utils::data_type::CHAR:
+            case utils::data_type::STRING:
+            case utils::data_type::ENUM:
+                return sqlite_data_type::TEXT;
+            default:
+                throw std::runtime_error("Got invalid db data type!");
+        }
     }
 
     static std::optional<std::string> fast_execute(sqlite3* db, std::string_view command) {
@@ -198,20 +213,8 @@ namespace io_utils {
         constexpr static auto node_data_type = [] {
             using namespace std::string_literals;
             for (auto& value: impl::get_col_info<impl::db_col_type::ALL, T>())
-                if (value.col_name == std::string_view(str_name)) {
-                    if (value.data_type == impl::db_data_type::INTEGER)
-                        return utils::data_type::INT;
-                    if (value.data_type == impl::db_data_type::FLOAT)
-                        return utils::data_type::DOUBLE;
-                    if (value.data_type == impl::db_data_type::TEXT)
-                        return utils::data_type::STRING;
-                    if (value.data_type == impl::db_data_type::DATE)
-                        return utils::data_type::DATE;
-                    if (value.data_type == impl::db_data_type::TIME)
-                        return utils::data_type::TIME;
-                    if (value.data_type == impl::db_data_type::DATETIME)
-                        return utils::data_type::DATETIME;
-                }
+                if (value.col_name == std::string_view(str_name))
+                    return value.data_type;
 
             throw std::runtime_error(std::format("Could not determine the column type for {}::{}", std::meta::identifier_of(^^T), std::string_view(str_name)));
         }();
@@ -466,29 +469,7 @@ namespace io_utils::impl {
 
         template <typename T>
         constexpr static auto operator()(const utils::value<T>& v) {
-            constexpr static auto type = utils::value<T>::get_node_data_type();
-            if constexpr (type == utils::data_type::NULL_VALUE)
-                return std::make_tuple();
-            else if constexpr (type == utils::data_type::BOOL)
-                return std::make_tuple(v.value_ ? 1 : 0);
-            else if constexpr (type == utils::data_type::CHAR)
-                return std::make_tuple(std::string(1, v.value_));
-            else if constexpr (type == utils::data_type::INT)
-                return std::make_tuple(v.value_);
-            else if constexpr (type == utils::data_type::DOUBLE)
-                return std::make_tuple(v.value_);
-            else if constexpr (type == utils::data_type::STRING)
-                return std::make_tuple(v.value_);
-            else if constexpr (type == utils::data_type::DATE)
-                return std::make_tuple(v.value_);
-            else if constexpr (type == utils::data_type::TIME)
-                return std::make_tuple(v.value_);
-            else if constexpr (type == utils::data_type::DATETIME)
-                return std::make_tuple(v.value_);
-            else {
-                static_assert(false, std::string("Invalid type passed: ") + utils::to_string(type));
-                std::unreachable();
-            }
+            return std::make_tuple(v.value_);
         }
 
         template <typename T, utils::unary_op op>
@@ -552,7 +533,7 @@ namespace io_utils::impl {
                 if (!col_info.valid_values.empty()) {
                     result += " CHECK(" + std::string(col_info.col_name) + " IN (";
                     for (auto e: col_info.valid_values)
-                        if (col_info.data_type == db_data_type::TEXT)
+                        if (col_info.data_type == utils::data_type::STRING || col_info.data_type == utils::data_type::ENUM)
                             result += std::string("'") + e + "', ";
                         else
                             result += e;
