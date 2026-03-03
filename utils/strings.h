@@ -53,8 +53,7 @@ namespace utils {
         return tokens;
     }
 
-    constexpr inline std::string join(const std::vector<std::string>& parts,
-                 const std::string& delimiter)
+    constexpr std::string join(std::span<const std::string> parts, const std::string& delimiter)
     {
         if (parts.empty()) return "";
 

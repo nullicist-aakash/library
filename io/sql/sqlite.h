@@ -2,7 +2,6 @@
 #include "impl.h"
 #include "../../utils/floating.h"
 #include "../../utils/concepts.h"
-#include "../../utils/format.h"
 #include <sqlite3.h>
 #include <ranges>
 #include <filesystem>
@@ -565,8 +564,24 @@ namespace io_utils::impl {
 
         template <typename T, utils::unary_op operation>
         constexpr static std::string operator()(const utils::unary_operation<T, operation>& v) {
-            if constexpr (operation == utils::unary_op::BOOL_NEGATE)
-                return std::string("(NOT ") + v.down_.visit(sql_builder{}) + ")";
+            if constexpr (operation == utils::unary_op::BOOL_NEGATE) {
+                constexpr static auto underlying_operation = v.down_.get_operation();
+                using underlying_op_type = std::remove_cvref_t<decltype(underlying_operation)>;
+                constexpr static auto pass_down_not_op = [] {
+                    if constexpr (std::same_as<underlying_op_type, utils::binary_op>) {
+                        template for (constexpr auto op: {utils::binary_op::LIKE, utils::binary_op::EQUALS, utils::binary_op::NOT_EQUALS})
+                            if constexpr (underlying_operation == op)
+                                return true;
+                    }
+                    else if constexpr (std::same_as<underlying_op_type, utils::mulary_op>)
+                        return underlying_operation == utils::mulary_op::BETWEEN || underlying_operation == utils::mulary_op::IN;
+                    return false;
+                }();
+                if constexpr (pass_down_not_op)
+                    return v.down_.visit(sql_builder{}, true);
+                else
+                    return std::string("(NOT ") + v.down_.visit(sql_builder{}) + ")";
+            }
             else if constexpr (operation == utils::unary_op::MINUS)
                 return std::string("(- ") + v.down_.visit(sql_builder{}) + ")";
             else {
@@ -576,7 +591,7 @@ namespace io_utils::impl {
         }
 
         template <typename L, typename R, utils::binary_op operation>
-        constexpr static std::string operator()(const utils::binary_operation<L, R, operation>& v) {
+        constexpr static std::string operator()(const utils::binary_operation<L, R, operation>& v, bool not_op_applied=false) {
             if constexpr (operation == utils::binary_op::PLUS)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " + " + v.right_.visit(sql_builder{}) + ")";
             else if constexpr (operation == utils::binary_op::MINUS)
@@ -585,19 +600,21 @@ namespace io_utils::impl {
                 return std::string("(") + v.left_.visit(sql_builder{}) + " * " + v.right_.visit(sql_builder{}) + ")";
             else if constexpr (operation == utils::binary_op::DIVIDE)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " / " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == utils::binary_op::LIKE)
+            else if constexpr (operation == utils::binary_op::LIKE) {
+                if (not_op_applied)
+                    return std::string("(") + v.left_.visit(sql_builder{}) + " NOT LIKE " + v.right_.visit(sql_builder{}) + ")";
                 return std::string("(") + v.left_.visit(sql_builder{}) + " LIKE " + v.right_.visit(sql_builder{}) + ")";
-            else if constexpr (operation == utils::binary_op::EQUALS) {
-                if constexpr (v.right_.get_node_data_type() == utils::data_type::NULL_VALUE)
-                    return std::string("(") + v.left_.visit(sql_builder{}) + " IS NULL)";
-                else
-                    return std::string("(") + v.left_.visit(sql_builder{}) + " == " + v.right_.visit(sql_builder{}) + ")";
             }
-            else if constexpr (operation == utils::binary_op::NOT_EQUALS)
+            else if constexpr (operation == utils::binary_op::EQUALS || operation == utils::binary_op::NOT_EQUALS) {
+                if (not_op_applied ^ (operation == utils::binary_op::EQUALS)) {
+                    if constexpr (v.right_.get_node_data_type() == utils::data_type::NULL_VALUE)
+                        return std::string("(") + v.left_.visit(sql_builder{}) + " IS NULL)";
+                    return std::string("(") + v.left_.visit(sql_builder{}) + " == " + v.right_.visit(sql_builder{}) + ")";
+                }
                 if constexpr (v.right_.get_node_data_type() == utils::data_type::NULL_VALUE)
                     return std::string("(") + v.left_.visit(sql_builder{}) + " IS NOT NULL)";
-                else
-                    return std::string("(") + v.left_.visit(sql_builder{}) + " <> " + v.right_.visit(sql_builder{}) + ")";
+                return std::string("(") + v.left_.visit(sql_builder{}) + " <> " + v.right_.visit(sql_builder{}) + ")";
+            }
             else if constexpr (operation == utils::binary_op::GREATER_THAN)
                 return std::string("(") + v.left_.visit(sql_builder{}) + " > " + v.right_.visit(sql_builder{}) + ")";
             else if constexpr (operation == utils::binary_op::LESS_THAN)
@@ -617,6 +634,22 @@ namespace io_utils::impl {
                 std::unreachable();
             }
         }
+
+        template <utils::mulary_op operation, typename... Ts>
+        constexpr static std::string operator()(const utils::mulary_operation<operation, Ts...>& v, bool not_op_applied=false) {
+            const auto& [...vals] = v.values_;
+            const auto output = std::array{vals.visit(sql_builder{})...};
+            if constexpr (operation == utils::mulary_op::BETWEEN) {
+                static_assert(sizeof...(Ts) == 3);
+                return std::string("(") + output[0] + (not_op_applied ? " NOT BETWEEN " : " BETWEEN ") + output[1] + " AND " + output[2] + ")";
+            } else if constexpr (operation == utils::mulary_op::IN) {
+                static_assert(sizeof...(Ts) >= 3);
+                return std::string("(") + output[0] + (not_op_applied ? " NOT IN (" : " IN (") + utils::join(std::span(output).subspan(1), ", ") + "))";
+            } else {
+                static_assert(false, std::string("Invalid operation passed: ") + utils::to_string(operation));
+                std::unreachable();
+            }
+        }
     };
 
     struct value_extractor {
@@ -632,7 +665,10 @@ namespace io_utils::impl {
 
         template <typename T>
         constexpr static auto operator()(const utils::value<T>& v) {
-            return std::make_tuple(v.value_);
+            if constexpr (utils::value<T>::node_data_type == utils::data_type::NULL_VALUE)
+                return std::make_tuple();
+            else
+                return std::make_tuple(v.value_);
         }
 
         template <typename T, utils::unary_op op>
@@ -643,6 +679,12 @@ namespace io_utils::impl {
         template <typename L, typename R, utils::binary_op op>
         constexpr static auto operator()(const utils::binary_operation<L, R, op>& v) {
             return std::tuple_cat(v.left_.visit(value_extractor{}), v.right_.visit(value_extractor{}));
+        }
+
+        template <utils::mulary_op op, typename... Ts>
+        constexpr static auto operator()(const utils::mulary_operation<op, Ts...>& v) {
+            const auto& [...vals] = v.values_;
+            return std::tuple_cat(vals.visit(value_extractor{})...);
         }
     };
 
@@ -874,7 +916,7 @@ namespace io_utils {
             return 0;
         }
 
-        bool empty() const {
+        [[nodiscard]] bool empty() const {
             return size() == 0;
         }
 

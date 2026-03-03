@@ -1,4 +1,5 @@
 #include "include.h"
+#include "../../utils/expression_tree.h"
 #include <memory>
 
 using namespace io_utils;
@@ -81,4 +82,34 @@ namespace {
         static_assert(delete_all == "DELETE FROM table_name_here;"sv, delete_all);
         return true;
      }());
+
+    constexpr auto validate = [](const auto& expr, const std::string& expected, const auto&... vals) {
+        const auto result = expr.visit(sql_builder{});
+        if (result != expected)
+            throw std::runtime_error(result);
+        const auto& parsed_values = expr.visit(value_extractor{});
+        if constexpr (std::tuple_size_v<std::remove_cvref_t<decltype(parsed_values)>> != sizeof...(vals))
+            throw std::runtime_error("Different number of values were returned!");
+        template for (constexpr auto I: utils::get_range_array<sizeof...(vals)>()) {
+            if (std::get<I>(parsed_values) != vals...[I])
+                return false;
+        }
+        return true;
+    };
+    static_assert(validate(!(utils::value(1) != utils::value(nullptr)), "(? IS NULL)", 1));
+    static_assert(validate(utils::value(1) == utils::value(nullptr), "(? IS NULL)", 1));
+    static_assert(validate(!(utils::value(1) == utils::value(nullptr)), "(? IS NOT NULL)", 1));
+    static_assert(validate(utils::value(1) != utils::value(nullptr), "(? IS NOT NULL)", 1));
+
+    static_assert(validate(!(utils::value(1) == utils::value(2)), "(? <> ?)", 1, 2));
+    static_assert(validate(utils::value(1) != utils::value(2), "(? <> ?)", 1, 2));
+    static_assert(validate(!(utils::value(1) != utils::value(2)), "(? == ?)", 1, 2));
+    static_assert(validate(utils::value(1) == utils::value(2), "(? == ?)", 1, 2));
+
+    static_assert(validate(utils::like(utils::value("abcd"), "abcd"), "(? LIKE ?)", "abcd", "abcd"));
+    static_assert(validate(!utils::like(utils::value("abcd"), "abcd"), "(? NOT LIKE ?)", "abcd", "abcd"));
+    static_assert(validate(utils::between(utils::value("abcd"), utils::value("abcd"), utils::value("abcd")), "(? BETWEEN ? AND ?)", "abcd", "abcd", "abcd"));
+    static_assert(validate(!utils::between(utils::value(1), utils::value(2) + utils::value(2), utils::value(2)), "(? NOT BETWEEN (? + ?) AND ?)", 1, 2, 2, 2));
+    static_assert(validate(utils::in(utils::value(1), utils::value(2), utils::value(3), utils::value(4)), "(? IN (?, ?, ?))", 1, 2, 3, 4));
+    static_assert(validate(!utils::in(utils::value(1), utils::value(2), utils::value(3), utils::value(4)), "(? NOT IN (?, ?, ?))", 1, 2, 3, 4));
 }
