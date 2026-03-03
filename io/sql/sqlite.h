@@ -514,7 +514,7 @@ namespace io_utils::impl {
             if (state == current_state::NOT_ACTIVE)
                 return std::nullopt;
             if (state == current_state::ERROR) {
-                SPDLOG_DEBUG("Rolling back BULK query on sqlite database");
+                SPDLOG_WARN("Rolling back BULK query on sqlite database");
                 std::ignore = fast_execute(db, "ROLLBACK;");
                 state = current_state::NOT_ACTIVE;
                 return std::nullopt;
@@ -715,14 +715,7 @@ namespace io_utils::impl {
         if (table_name[0] != '_' && !is_alpha(table_name[0]))
             return false;
 
-        for (const auto c: table_name.substr(1)) {
-            if (c == '_' || is_alnum(c))
-                continue;
-
-            return false;
-        }
-
-        return true;
+        return std::ranges::all_of(table_name, [](char c) { return c == '_' || is_alnum(c); });
     }
 
     template <is_db_table_node T>
@@ -842,12 +835,8 @@ namespace io_utils {
         std::string table_name;
         sqlite3* db = nullptr;
 
-        template <typename U>
-        friend std::generator<T> read(
-            const sqlite_store& store,
-            const utils::expr<U>& expression
-        ) requires (expression.get_node_data_type() == utils::data_type::BOOL);
-
+        template <impl::is_db_table_node U>
+        friend struct bulk_sqlite_inserter;
     public:
         explicit sqlite_store(const std::filesystem::path& db_path, std::string _table_name) : table_name(std::move(_table_name)) {
             SPDLOG_INFO("Opening the SQLite Database table '{}' at: {}", table_name, db_path.c_str());
@@ -924,17 +913,6 @@ namespace io_utils {
             return at(val).has_value();
         }
 
-        template <std::ranges::input_range R> requires std::convertible_to<std::ranges::range_reference_t<R>, T>
-        void insert(R&& range) {
-            impl::bulk_statement bulk(db);
-            for (const T& value : range) {
-                const auto& [...members] = impl::get_cols<impl::db_col_type::ALL, T>(value);
-                bulk.execute(impl::get_insert_statement<T>(table_name), members...);
-            }
-            if (auto res = bulk.finalize(); res.has_value())
-                throw std::runtime_error(std::move(res.value()));
-        }
-
         void insert(const T& val) {
             const auto& [...members] = impl::get_cols<impl::db_col_type::ALL, T>(val);
             impl::statement(db, impl::get_insert_statement<T>(table_name), members...).execute();
@@ -982,5 +960,58 @@ namespace io_utils {
             if (db) sqlite3_close(db);
             db = nullptr;
         }
+    };
+
+    template <impl::is_db_table_node T>
+    struct bulk_sqlite_inserter {
+        using difference_type = std::ptrdiff_t;
+
+        constexpr explicit bulk_sqlite_inserter(sqlite_store<T>& store_) : store {&store_}, inserter(store_.db) {
+
+        }
+
+        bulk_sqlite_inserter(bulk_sqlite_inserter&) = delete;
+        bulk_sqlite_inserter& operator=(const bulk_sqlite_inserter& other) = delete;
+        bulk_sqlite_inserter(bulk_sqlite_inserter&& other) noexcept : store(std::exchange(other.store, nullptr)), inserter(std::move(other.inserter)) {
+            this->closed = std::exchange(other.closed, true);
+        }
+        bulk_sqlite_inserter& operator=(bulk_sqlite_inserter&& other) noexcept {
+            this->store = std::exchange(other.store, nullptr);
+            this->inserter = std::move(other.inserter);
+            this->closed = std::exchange(other.closed, true);
+            return *this;
+        }
+
+        constexpr bulk_sqlite_inserter& operator++(int) { return *this; }
+        constexpr bulk_sqlite_inserter& operator++() { return *this; }
+        constexpr bulk_sqlite_inserter& operator*() { return *this; }
+        constexpr bulk_sqlite_inserter& operator=(const T& value) {
+            static auto sqlite_insert = impl::get_insert_statement<T>(store->table_name);
+            const auto& [...members] = impl::get_cols<impl::db_col_type::ALL, T>(value);
+            inserter.execute(sqlite_insert, members...);
+            return *this;
+        }
+
+        template <bool throw_on_error=true>
+        [[nodiscard]] std::conditional_t<throw_on_error, void, std::optional<std::string>> finalize() {
+            if (auto res = inserter.finalize(); res.has_value()) {
+                if constexpr (throw_on_error)
+                    throw std::runtime_error(res.value());
+                else
+                    return res;
+            }
+            closed = true;
+            return std::nullopt;
+        }
+
+        ~bulk_sqlite_inserter() {
+            if (closed) return;
+            std::ignore = finalize<false>(); // Hope for the best :(
+        }
+
+    private:
+        sqlite_store<T>* store;
+        impl::bulk_statement inserter;
+        bool closed = false;
     };
 }
