@@ -29,6 +29,7 @@ add_executable(library main.cpp
     utils/strings.h
     utils/expression_tree.h
     utils/expression_tree.cpp
+    io/json.h
 )
 
 target_compile_options(library PRIVATE
@@ -105,15 +106,15 @@ target_link_options(library PRIVATE
     -fsanitize=leak
 )
 
-find_package(Boost 1.90 REQUIRED COMPONENTS json)
 find_package(fmt CONFIG REQUIRED)
 find_package(CURL REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 
 target_link_libraries(library PRIVATE
     fmt::fmt
-    Boost::json
+    nlohmann_json::nlohmann_json
     CURL::libcurl
     SQLite::SQLite3
     spdlog::spdlog
