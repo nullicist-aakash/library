@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <string>
 #include <generator>
+#include <fstream>
 #include <spdlog/spdlog.h>
 #include "../../utils/parser.h"
 
@@ -15,6 +16,7 @@
 #pragma GCC diagnostic ignored "-Wstringop-truncation"
 
 #include "fast-csv-cpp-parser.h"
+#include "roman-csv/ostream.hpp"
 
 #pragma GCC diagnostic pop
 
@@ -100,4 +102,50 @@ namespace io_utils {
         while (impl::read(reader_, value))
             co_yield value;
     }
+
+    enum class csv_write_scheme {
+        CREATE_NEW_FILE,
+        APPEND_TO_EXISTING_FILE
+    };
+
+    template <impl::csv_type T>
+    struct csv_writer {
+        using difference_type = std::ptrdiff_t;
+
+        constexpr explicit csv_writer(const std::filesystem::path& path, csv_write_scheme scheme) : csvs(std::make_unique<std::ofstream>(path, scheme == csv_write_scheme::CREATE_NEW_FILE ? std::ios::out | std::ios::trunc : std::ios::app)) {
+            if (scheme == csv_write_scheme::APPEND_TO_EXISTING_FILE) {
+                SPDLOG_INFO("Opening the CSV file in append mode for type {}: {}", std::meta::identifier_of(^^T), path.c_str());
+                return;
+            }
+            SPDLOG_INFO("Opening the CSV file and writing from scratch for type {}: {}", std::meta::identifier_of(^^T), path.c_str());
+
+            template for (const auto& col_name: impl::get_header<T>())
+                csvs << col_name;
+            csvs << ::text::csv::endl;
+        }
+
+        constexpr csv_writer(csv_writer&) = delete;
+        constexpr csv_writer& operator=(const csv_writer& other) = delete;
+        constexpr csv_writer(csv_writer&& other) noexcept : csvs(std::move(other.csvs)) {
+
+        }
+        constexpr csv_writer& operator=(csv_writer&& other) noexcept {
+            this->csvs = std::move(other.csvs);
+            return *this;
+        }
+
+        constexpr csv_writer& operator++(int) { return *this; }
+        constexpr csv_writer& operator++() { return *this; }
+        constexpr csv_writer& operator*() { return *this; }
+        constexpr csv_writer& operator=(const T& value) {
+            const auto& [...values] = value;
+            template for (const auto& val: {values...})
+                csvs << val;
+            csvs << ::text::csv::endl;
+            return *this;
+        }
+
+    private:
+        ::text::csv::csv_ostream csvs;
+    };
 }
