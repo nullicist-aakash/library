@@ -92,4 +92,24 @@ namespace {
 
         return above_count == 2 && below_count == 2;
     }());
+
+    static_assert([] {
+        auto predicate1 = between(value(1), value(0), value(3));
+        if (!expr_predicate{predicate1}(nullptr))
+            return false;
+        auto predicate2 = between(value(7), value(0), value(3));
+        if (expr_predicate{predicate2}(nullptr))
+            return false;
+        return true;
+    }());
+
+    static_assert([] {
+        auto predicate1 = in(value(1), value(0), value(3), value(1));
+        if (!expr_predicate{predicate1}(nullptr))
+            return false;
+        auto predicate2 = in(value(7), value(0), value(3), value(1));
+        if (expr_predicate{predicate2}(nullptr))
+            return false;
+        return true;
+    }());
 }

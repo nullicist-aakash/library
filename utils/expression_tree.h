@@ -5,9 +5,11 @@
 #include <meta>
 #include <utility>
 #include <chrono>
+#include <set>
 
 #include "strings.h"
 #include "parser.h"
+#include "reflection.h"
 
 namespace utils {
     enum class data_type {
@@ -43,6 +45,12 @@ namespace utils {
         LESS_THAN_OR_EQUALS,
         AND,
         OR
+    };
+
+    // Specialized for more than 2
+    enum class mulary_op {
+        BETWEEN,
+        IN
     };
 
     namespace impl {
@@ -88,16 +96,16 @@ namespace utils {
                 else
                     static_assert(false, std::string("Unable to get unary op type for " ) + to_string(op));
                 std::unreachable();
+            } else {
+                if constexpr (op == unary_op::BOOL_NEGATE) {
+                    if constexpr (type == data_type::BOOL)
+                        return type;
+                } else if constexpr (op == unary_op::MINUS) {
+                    if constexpr (type == data_type::INT || type == data_type::DOUBLE)
+                        return type;
+                }
+                return std::nullopt;
             }
-
-            if constexpr (op == unary_op::BOOL_NEGATE) {
-                if constexpr (type == data_type::BOOL)
-                    return type;
-            } else if constexpr (op == unary_op::MINUS) {
-                if constexpr (type == data_type::INT || type == data_type::DOUBLE)
-                    return type;
-            }
-            return std::nullopt;
         }
 
         template <data_type ltype, data_type rtype, binary_op op, bool assert_on_fail = true>
@@ -107,43 +115,69 @@ namespace utils {
                 if constexpr (result)
                     return *result;
                 else
-                    static_assert(false, std::string_view(std::define_static_string(std::string("Unable to get unary op type for ") + to_string(ltype) + " " + to_string(op) + " " + to_string(rtype))));
+                    static_assert(false, std::string_view(std::define_static_string(std::string("Unable to get binary op type for ") + to_string(ltype) + " " + to_string(op) + " " + to_string(rtype))));
                 std::unreachable();
                 return *result;
-            }
+            } else {
+                static constexpr auto is_lhs_number = ltype == data_type::INT || ltype == data_type::DOUBLE;
+                static constexpr auto is_rhs_number = rtype == data_type::INT || rtype == data_type::DOUBLE;
 
-            static constexpr auto is_lhs_number = ltype == data_type::INT || ltype == data_type::DOUBLE;
-            static constexpr auto is_rhs_number = rtype == data_type::INT || rtype == data_type::DOUBLE;
-
-            if constexpr (op == binary_op::PLUS || op == binary_op::MINUS || op == binary_op::MULTIPLY || op == binary_op::DIVIDE || op == binary_op::MOD) {
-                if constexpr (is_lhs_number && is_rhs_number) {
-                    if constexpr (ltype == data_type::INT && rtype == data_type::INT)
-                        return data_type::INT;
-                    else
-                        return data_type::DOUBLE;
+                if constexpr (op == binary_op::PLUS || op == binary_op::MINUS || op == binary_op::MULTIPLY || op == binary_op::DIVIDE || op == binary_op::MOD) {
+                    if constexpr (is_lhs_number && is_rhs_number) {
+                        if constexpr (ltype == data_type::INT && rtype == data_type::INT)
+                            return data_type::INT;
+                        else
+                            return data_type::DOUBLE;
+                    }
+                } else if constexpr (op == binary_op::LIKE) {
+                    if constexpr (ltype == data_type::STRING && rtype == data_type::STRING)
+                        return data_type::BOOL;
+                } else if constexpr (op == binary_op::EQUALS || op == binary_op::NOT_EQUALS) {
+                    if constexpr ((is_lhs_number && is_rhs_number) || (ltype == rtype) || rtype == data_type::NULL_VALUE)
+                        return data_type::BOOL;
+                } else if constexpr (op == binary_op::GREATER_THAN || op == binary_op::LESS_THAN || op == binary_op::GREATER_THAN_OR_EQUALS || op == binary_op::LESS_THAN_OR_EQUALS) {
+                    if constexpr (ltype == data_type::NULL_VALUE || rtype == data_type::NULL_VALUE)
+                        return std::nullopt;
+                    if constexpr (ltype == data_type::BOOL || rtype == data_type::BOOL)
+                        return std::nullopt;
+                    if constexpr (ltype == data_type::ENUM || rtype == data_type::ENUM)
+                        return std::nullopt;
+                    if constexpr (ltype == rtype)
+                        return data_type::BOOL;
+                    if constexpr (is_lhs_number && is_rhs_number)
+                        return data_type::BOOL;
+                } else if constexpr (op == binary_op::AND || op == binary_op::OR) {
+                    if constexpr (ltype == data_type::BOOL && rtype == data_type::BOOL)
+                        return data_type::BOOL;
                 }
-            } else if constexpr (op == binary_op::LIKE) {
-                if constexpr (ltype == data_type::STRING && rtype == data_type::STRING)
-                    return data_type::BOOL;
-            } else if constexpr (op == binary_op::EQUALS || op == binary_op::NOT_EQUALS) {
-                if constexpr ((is_lhs_number && is_rhs_number) || (ltype == rtype) || rtype == data_type::NULL_VALUE)
-                    return data_type::BOOL;
-            } else if constexpr (op == binary_op::GREATER_THAN || op == binary_op::LESS_THAN || op == binary_op::GREATER_THAN_OR_EQUALS || op == binary_op::LESS_THAN_OR_EQUALS) {
-                if constexpr (ltype == data_type::NULL_VALUE || rtype == data_type::NULL_VALUE)
-                    return std::nullopt;
-                if constexpr (ltype == data_type::BOOL || rtype == data_type::BOOL)
-                    return std::nullopt;
-                if constexpr (ltype == data_type::ENUM || rtype == data_type::ENUM)
-                    return std::nullopt;
-                if constexpr (ltype == rtype)
-                    return data_type::BOOL;
-                if constexpr (is_lhs_number && is_rhs_number)
-                    return data_type::BOOL;
-            } else if constexpr (op == binary_op::AND || op == binary_op::OR) {
-                if constexpr (ltype == data_type::BOOL && rtype == data_type::BOOL)
-                    return data_type::BOOL;
-            } else return std::nullopt;
-            std::unreachable();
+                return std::nullopt;
+            }
+        }
+
+        template <bool assert_on_fail=true, mulary_op op, data_type... args> requires (sizeof...(args) > 2)
+        consteval auto get_mulary_op_type() -> std::conditional_t<assert_on_fail, data_type, std::optional<data_type>> {
+            if constexpr (assert_on_fail) {
+                static constexpr auto result = get_mulary_op_type<false, op, args...>();
+                if constexpr (result)
+                    return *result;
+                else
+                    static_assert(false, std::string_view(std::define_static_string(std::string("Unable to get op type for ") + to_string(op) + "(" + ((to_string(args) + ", ") + ...) + ")")));
+                std::unreachable();
+                return *result;
+            } else {
+                constexpr static auto param_type = args...[0];
+                if constexpr (op == mulary_op::BETWEEN) {
+                    if constexpr (sizeof...(args) != 3)
+                        return std::nullopt;
+                    if constexpr (((param_type == args) && ...))
+                        return data_type::BOOL;
+                } else if constexpr (op == mulary_op::IN) {
+                    if constexpr (((param_type == args) && ...))
+                        return data_type::BOOL;
+                }
+
+                return std::nullopt;
+            }
         }
     }
 
@@ -210,7 +244,7 @@ namespace utils {
         static constexpr auto operation = op;
         T down_;
 
-        constexpr explicit unary_operation(T val) : down_(val) {
+        constexpr explicit unary_operation(T val) : down_(std::move(val)) {
 
         }
     };
@@ -223,6 +257,17 @@ namespace utils {
         R right_;
 
         constexpr explicit binary_operation(L l, R r) : left_(std::move(l)), right_(std::move(r)) {}
+    };
+
+    template <mulary_op op, typename... Ts>
+    struct mulary_operation : expr<mulary_operation<op, Ts...>> {
+        constexpr static auto node_data_type = impl::get_mulary_op_type<true, op, Ts::get_node_data_type()...>();
+        constexpr static auto operation = op;
+        std::tuple<Ts...> values_;
+
+        constexpr explicit mulary_operation(Ts... vals) : values_ {std::move(vals)...} {
+
+        }
     };
 
     template <typename T>
@@ -261,7 +306,7 @@ namespace utils {
     }
 
     template <typename L>
-    constexpr auto like(const expr<L>& lhs, std::string str) {
+    constexpr auto like(const expr<L>& lhs, std::string str) requires (expr<L>::get_node_data_type() == data_type::STRING) {
         return binary_operation<L, value<std::string>, binary_op::LIKE>(lhs.self(), value(std::move(str)));
     }
 
@@ -305,13 +350,23 @@ namespace utils {
         return binary_operation<L, R, binary_op::OR>(lhs.self(), rhs.self());
     }
 
+    template <typename V, typename L, typename R>
+    constexpr auto between(const expr<V>& value, const expr<L>& lhs, const expr<R>& rhs) {
+        return mulary_operation<mulary_op::BETWEEN, V, L, R>(value.self(), lhs.self(), rhs.self());
+    }
+
+    template <typename V, typename... Ts>
+    constexpr auto in(const expr<V>& value, const expr<Ts>&... vals) {
+        return mulary_operation<mulary_op::IN, V, Ts...>(value.self(), vals.self()...);
+    }
+
     template <typename T> requires (expr<T>::get_node_data_type() == data_type::BOOL)
     struct expr_predicate {
     private:
         template <typename derived>
         friend struct expr;
 
-        template <typename U, utils::fixed_string str_name, typename ValType>
+        template <typename U, fixed_string str_name, typename ValType>
         constexpr auto operator()(const property<U, str_name>&, const ValType& val) const {
             using namespace std::string_literals;
             constexpr auto ctx = std::meta::access_context::current();
@@ -371,6 +426,24 @@ namespace utils {
                 return v.left_.visit(*this, val) || v.right_.visit(*this, val);
             else if constexpr (operation == binary_op::MOD)
                 return v.left_.visit(*this, val) % v.right_.visit(*this, val);
+            else {
+                static_assert(false, std::string("Invalid operation passed: ") + to_string(operation));
+                std::unreachable();
+            }
+        }
+
+        template <mulary_op operation, typename ValType, typename... Ts>
+        constexpr auto operator()(const mulary_operation<operation, Ts...>& v, const ValType& val) const {
+            const auto& [...vals] = v.values_;
+            const auto& [...visited] = std::make_tuple(vals.visit(*this, val)...);
+            if constexpr (operation == mulary_op::BETWEEN)
+                return visited...[0] >= visited...[1] && visited...[0] <= visited...[2];
+            else if constexpr (operation == mulary_op::IN) {
+                template for (constexpr auto I: utils::get_range_array<1, sizeof...(Ts)>())
+                    if (visited...[0] == visited...[I])
+                        return true;
+                return false;
+            }
             else {
                 static_assert(false, std::string("Invalid operation passed: ") + to_string(operation));
                 std::unreachable();
